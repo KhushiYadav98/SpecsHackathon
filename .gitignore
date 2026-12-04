@@ -1,0 +1,23 @@
+# BEGIN Lens Studio managed Agents-Docs block
+.mcp.json
+.cursor/mcp.json
+.vscode/mcp.json
+.codex/config.toml
+.claude/settings.local.json
+ls-live-instance.json
+ls-live-instance.json.tmp
+# END Lens Studio managed Agents-Docs block
+
+# Local agent/MCP config (machine-specific)
+.mcp.json
+.claude/settings.local.json
+
+# Lens Studio generated cache / temp / local editor state
+Cache/
+Workspaces/
+*.lock
+.virtual-scene*.json
+.clad/
+
+# Secrets: never commit signing/debug keys
+*.pem
