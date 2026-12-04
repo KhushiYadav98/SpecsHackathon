@@ -16,23 +16,27 @@ const WHITE = new vec4(1, 1, 1, 1)
 const LIGHT = new vec3(0.3, 0.8, 0.5).normalize()
 
 // Placement relative to the camera (cm): lower-right, at arm's length.
-const OFFSET_RIGHT = 3
-const OFFSET_DOWN = 13
+const OFFSET_RIGHT = 7
+const OFFSET_DOWN = 9
 const OFFSET_AHEAD = 40
 const HAND_SCALE = 0.85
 const FOLLOW_RATE = 10            // higher = snappier follow
 // Pose (as in handRef.png): forearm rising from the lower left, thumb pointing
 // up, index curling over the top, pinch facing the user.
-const TILT_X = -0.5               // fingers lean away from the user
-const YAW_Y = 0.3                 // turn the pinch toward the user
-const ROLL_Z = -1.15              // roll so the pinch points up-left (~66°)
+// Applied in order: YAW (back of hand turned 45° toward the user, thumb side
+// nearest), then TILT (fingertips lean away), then ROLL (fingers point up-left).
+const YAW_Y = -0.785
+const TILT_X = -0.3
+const ROLL_Z = 0.85
 
-// Hand-local layout: palm faces -X, fingers extend +Y, index on the -Z side.
-const INDEX_ROOT = new vec3(-0.2, 3.8, -3.0)
+// Hand-local layout of a RIGHT hand: palm faces -X, fingers extend +Y, so the
+// thumb/index side is +Z (a right hand held fingers-up with the palm facing
+// left has its thumb toward the viewer).
+const INDEX_ROOT = new vec3(-0.2, 3.8, 3.0)
 const INDEX_TIP = new vec3(-1.2, 7.2, 0)        // relative to INDEX_ROOT, at rest
-const THUMB_ROOT = new vec3(-1.8, 0, -3.4)
-const THUMB_TIP = new vec3(-3.9, 5.2, -1.0)     // relative to THUMB_ROOT, at rest
-const PINCH_POINT = new vec3(-7.0, 4.6, -4.2)   // where the tips meet
+const THUMB_ROOT = new vec3(-1.8, 0, 3.4)
+const THUMB_TIP = new vec3(-3.9, 5.2, 1.0)      // relative to THUMB_ROOT, at rest
+const PINCH_POINT = new vec3(-7.0, 4.6, 4.2)    // where the tips meet
 const OPEN_GAP = 2.2                            // each tip's distance from the pinch point when open
 
 const RING_R = 2.0
@@ -147,8 +151,8 @@ export class PinchHand {
   private animT = 10     // seconds since the last pulse (large = idle)
   private placed = false
   private readonly localRot = quat.angleAxis(ROLL_Z, vec3.forward())
-    .multiply(quat.angleAxis(YAW_Y, vec3.up()))
     .multiply(quat.angleAxis(TILT_X, vec3.right()))
+    .multiply(quat.angleAxis(YAW_Y, vec3.up()))
   private readonly sep = INDEX_ROOT.sub(THUMB_ROOT).normalize()
 
   constructor(parent: SceneObject) {
@@ -158,11 +162,11 @@ export class PinchHand {
 
     meshChild(this.root, "PalmAndFingers", (b) => {
       // Palm: four metacarpals blend into one shape.
-      for (const z of [-3.0, -1.0, 1.0, 2.8]) addCapsule(b, new vec3(0.2, -2.6, z * 0.8), new vec3(0, 3.8, z), 1.25, SKIN)
+      for (const z of [3.0, 1.0, -1.0, -2.8]) addCapsule(b, new vec3(0.2, -2.6, z * 0.8), new vec3(0, 3.8, z), 1.25, SKIN)
       // Forearm, running down and back out of view.
-      addCapsule(b, new vec3(0.4, -2.8, 0), new vec3(1.2, -16, 1.5), 2.6, SKIN)
+      addCapsule(b, new vec3(0.4, -2.8, 0), new vec3(1.2, -16, -1.5), 2.6, SKIN)
       // Middle, ring, pinky: curled toward the palm.
-      const fingers: [number, number][] = [[-1.0, 0.85], [1.0, 0.8], [2.8, 0.7]]
+      const fingers: [number, number][] = [[1.0, 0.85], [-1.0, 0.8], [-2.8, 0.7]]
       for (const [z, r] of fingers) {
         const k = new vec3(0, 3.8, z)
         const mid = new vec3(-1.3, 6.4, z)
@@ -185,7 +189,7 @@ export class PinchHand {
     this.thumb.setParent(this.root)
     this.thumb.getTransform().setLocalPosition(THUMB_ROOT)
     meshChild(this.thumb, "ThumbMesh", (b) => {
-      const k = new vec3(-2.1, 2.6, -0.6)
+      const k = new vec3(-2.1, 2.6, 0.6)
       addCapsule(b, vec3.zero(), k, 1.05, SKIN)
       addCapsule(b, k, THUMB_TIP, 0.92, SKIN)
     })
