@@ -223,6 +223,7 @@ export class RipenessReader extends BaseScriptComponent {
       line2: this.line2.text,
       cardVisible: this.card.enabled && this.labelRoot.enabled,
       cardImage: this.cardShown,
+      leftPose: this.leftHand.pose(),
       camPos: cam ? this.v(cam.getWorldPosition()) : null,
       camRotInv: cam ? cam.getWorldRotation().invert() : null,
       holdPoint: this.held ? this.v(this.leftHand.holdPoint(FRUIT_SHAPE[this.held.kind].rest)) : null,
@@ -307,6 +308,7 @@ export class RipenessReader extends BaseScriptComponent {
   private grab(f: Fruit): void {
     this.held = f
     this.hovered = null
+    this.leftHand.setGrab(true)
     const tr = f.obj.getTransform()
     this.flights.set(f, {from: tr.getWorldPosition(), fromRot: tr.getWorldRotation(), t: 0, toHand: true})
     this.log(`grab ${f.id}`)
@@ -317,6 +319,7 @@ export class RipenessReader extends BaseScriptComponent {
     if (!this.held) return
     const f = this.held
     this.held = null
+    this.leftHand.setGrab(false)
     const tr = f.obj.getTransform()
     this.flights.set(f, {from: tr.getWorldPosition(), fromRot: tr.getWorldRotation(), t: 0, toHand: false})
     if (this.labelMode !== "hidden") this.setLabel("hidden")

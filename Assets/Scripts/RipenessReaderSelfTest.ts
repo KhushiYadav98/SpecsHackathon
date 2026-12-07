@@ -65,6 +65,7 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
         const f = this.fruit(id)
         this.check(`in-left-hand-${id}`, s.flying === 0 && this.dist(f.pos, s.holdPoint) < 0.5 && !f.atHome,
           `d=${this.dist(f.pos, s.holdPoint).toFixed(2)}`)
+        this.check(`left-hand-grab-pose-${id}`, s.leftPose === 1, `pose=${s.leftPose}`)
         this.rr().pinch("selftest")
         const s2 = this.rr().getState()
         this.check(`scanning-${id}`, s2.labelMode === "scanning" && s2.line1 === "Scanning…" && s2.labelVisible, `line1="${s2.line1}"`)
@@ -96,6 +97,8 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
       {wait: 1.7, run: () => {
         const f = this.fruit(id)
         this.check(`back-in-crate-${id}`, f.atHome, `pos=${f.pos.map((v: number) => v.toFixed(1))}`)
+        const lp = this.rr().getState().leftPose
+        this.check(`left-hand-rest-pose-after-${id}`, lp === 0, `pose=${lp}`)
         const rp = this.rr().getState().ripples
         this.check(`ripples-gone-after-${id}`, rp === 0, `ripples=${rp}`)
       }},
@@ -112,6 +115,7 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
         return rs === "ripe,rotten,unripe"
       })
       const inCrates = s.fruits.every((f: any) => f.atHome && f.visible && f.pos[1] > s.crateRestY)
+      this.check("left-hand-starts-at-rest", s.leftPose === 0, `pose=${s.leftPose}`)
       this.check("scene-3-crates-x-3-ripeness", s.fruits.length === 9 && ok && inCrates, `fruits=${s.fruits.length} inCrates=${inCrates}`)
       // Ray at nothing: no highlight, G grabs nothing.
       this.rr().aimAt("sky")

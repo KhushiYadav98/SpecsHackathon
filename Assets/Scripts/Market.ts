@@ -72,8 +72,86 @@ export function buildMarket(parent: SceneObject): SceneObject {
   buildVines(root)
   buildSigns(root)
   setBakedLights([])
+  buildSky(root)
   buildLightGlow(root)
   return root
+}
+
+// ─── Sky: gradient dome + soft clouds ───────────────────────────────────────
+const SKY_R = 3000                                  // well inside the camera far plane (10000)
+const SKY_ZENITH = rgb(0.42, 0.68, 1.0)
+const SKY_MID = rgb(0.62, 0.82, 1.0)
+const SKY_HORIZON = rgb(0.88, 0.94, 1.0)
+const SKY_BELOW = rgb(0.72, 0.76, 0.78)             // haze under the horizon, past the paving
+
+function skyColor(y: number): vec4 {
+  if (y < 0) return mix(SKY_HORIZON, SKY_BELOW, Math.min(1, -y * 6))
+  if (y < 0.35) return mix(SKY_HORIZON, SKY_MID, y / 0.35)
+  return mix(SKY_MID, SKY_ZENITH, Math.min(1, (y - 0.35) / 0.65))
+}
+
+function buildSky(root: SceneObject): void {
+  // Inward-facing sphere, colour by height only (no shading), drawn first.
+  const sky = meshObject(root, "Sky", (b) => {
+    const rings = 32
+    const segs = 48
+    const base = b.getVerticesCount()
+    const data: number[] = []
+    const idx: number[] = []
+    for (let i = 0; i <= rings; i++) {
+      const th = (i / rings) * Math.PI
+      for (let j = 0; j <= segs; j++) {
+        const ph = (j / segs) * Math.PI * 2
+        const n = new vec3(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph))
+        const p = n.uniformScale(SKY_R)
+        const c = skyColor(n.y)
+        data.push(p.x, p.y, p.z, -n.x, -n.y, -n.z, c.x, c.y, c.z, 1)
+      }
+    }
+    for (let i = 0; i < rings; i++) {
+      for (let j = 0; j < segs; j++) {
+        const a = base + i * (segs + 1) + j
+        const d = a + segs + 1
+        idx.push(a, d, a + 1, a + 1, d, d + 1)   // reversed winding: visible from inside
+      }
+    }
+    b.appendVerticesInterleaved(data)
+    b.appendIndices(idx)
+  })
+  ;(sky.getComponent("Component.RenderMeshVisual") as RenderMeshVisual).setRenderOrder(-100)
+
+  // Clouds: clusters of flattened puffs, bright on top, soft grey underneath.
+  meshObject(root, "Clouds", (b) => {
+    // [azimuth (deg, 0 = straight ahead), elevation (deg), size, seed]
+    const clouds: [number, number, number, number][] = [
+      [-8, 34, 1.15, 1], [22, 42, 0.9, 2], [-38, 27, 1.0, 3], [48, 30, 1.2, 4],
+      [-70, 36, 0.85, 5], [80, 40, 0.95, 6], [5, 55, 0.8, 7], [-25, 60, 0.7, 8],
+      [120, 32, 1.0, 9], [-120, 30, 1.1, 10], [160, 38, 0.9, 11], [-165, 45, 0.85, 12],
+    ]
+    const D = SKY_R * 0.85
+    for (const [az, el, size, seed] of clouds) {
+      const a = (az * Math.PI) / 180
+      const e = (el * Math.PI) / 180
+      const dir = new vec3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e))
+      const c = dir.uniformScale(D)
+      // Local frame: right (tangent, horizontal), up (world up), toward the viewer.
+      const right = new vec3(Math.cos(a), 0, Math.sin(a))
+      const n = 5 + (seed % 3)
+      const W = 260 * size
+      for (let k = 0; k < n; k++) {
+        const t = (k / (n - 1)) * 2 - 1                         // -1..1 across the cloud
+        const jit = noise3(seed * 3.1, k * 1.7, 0.3)
+        const r = W * (0.42 - 0.18 * Math.abs(t)) * (0.85 + 0.3 * Math.abs(jit))
+        const p = c.add(right.uniformScale(t * W * 0.85))
+          .add(vec3.up().uniformScale(r * 0.35 * (1 - Math.abs(t)) + jit * 12))
+        addEllipsoid(b, p, new vec3(r * 1.25, r * 0.62, r * 0.9), rgb(1, 1, 1), {
+          rings: 8, segs: 14, ambient: 1.0,
+          rot: quat.lookAt(right.cross(vec3.up()), vec3.up()),
+          colorFn: (nn) => mix(rgb(0.88, 0.91, 0.96), rgb(1, 1, 1), Math.min(1, Math.max(0, 0.5 + nn.y * 0.8))),
+        })
+      }
+    }
+  })
 }
 
 // ─── Ground: stone paving ───────────────────────────────────────────────────
