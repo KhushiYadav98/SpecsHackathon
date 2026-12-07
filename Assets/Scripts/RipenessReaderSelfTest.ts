@@ -51,7 +51,6 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
   }
 
   private scanCase(id: string): Step[] {
-    const [name, result] = EXPECT[id]
     return [
       {run: () => {
         this.rr().aimAt(id)
@@ -77,7 +76,10 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
       }},
       {wait: 0.65, run: () => {
         const s = this.rr().getState()
-        this.check(`result-${id}`, s.labelMode === "result" && s.line1 === name && s.line2 === result, `"${s.line1} | ${s.line2}"`)
+        // Result is the matching image card (e.g. apple_unripe → AppleUnripe.png), no text.
+        const want = id.split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("")
+        this.check(`result-card-${id}`, s.labelMode === "result" && s.cardVisible && s.cardImage === want && s.line1 === "" && s.line2 === "",
+          `card=${s.cardImage} visible=${s.cardVisible}`)
         // Label 12 cm right of the fruit and 8 cm nearer the user (camera space).
         const f = this.fruit(id)
         const off = (s.camRotInv as quat).multiplyVec3(new vec3(s.label[0] - f.pos[0], s.label[1] - f.pos[1], s.label[2] - f.pos[2]))
@@ -85,7 +87,7 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
           `camOffset=(${off.x.toFixed(1)}, ${off.y.toFixed(1)}, ${off.z.toFixed(1)})`)
         this.rr().pinch("selftest")
         const s2 = this.rr().getState()
-        this.check(`pinch-hides-${id}`, s2.labelMode === "hidden" && !s2.labelVisible, `mode=${s2.labelMode}`)
+        this.check(`pinch-hides-${id}`, s2.labelMode === "hidden" && !s2.labelVisible && !s2.cardVisible, `mode=${s2.labelMode}`)
       }},
       {wait: 0.2, run: () => {
         this.rr().pressG()

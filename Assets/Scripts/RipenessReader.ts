@@ -25,7 +25,7 @@ import {InteractorInputType, InteractorTriggerType} from "InteractionKit.lspkg/C
 import {PinchHand} from "./PinchHand"
 import {HoldHand} from "./HoldHand"
 import {addCorners, addFlatRect, addFlatRing, meshObject, overlayMaterial, rgb} from "./MeshKit"
-import {buildFruit, FRUIT_NAME, FRUIT_SHAPE, FruitKind, RESULT_TEXT, Ripeness} from "./Fruits"
+import {buildFruit, FRUIT_NAME, FRUIT_SHAPE, FruitKind, Ripeness} from "./Fruits"
 import {buildMarket, CRATE_REST_Y, CRATE_X, CRATE_Z, FRUIT_SLOTS_X} from "./Market"
 
 // ─── Behaviour (brief defaults) ──────────────────────────────────────────────
@@ -40,6 +40,27 @@ const RAY_MAX = 600                  // cm
 const CROSS_DIST = 50                // crosshair distance in front of the eyes
 
 // ─── Type ────────────────────────────────────────────────────────────────────
+// Result cards (devpost/Images → Assets/Textures/ResultCards), one per fruit × ripeness.
+const CARD_MAT = requireAsset("../Materials/CardMat.mat") as Material
+const CARD_TEX: Record<string, Texture> = {
+  AppleRipe: requireAsset("../Textures/ResultCards/AppleRipe.png") as Texture,
+  AppleUnripe: requireAsset("../Textures/ResultCards/AppleUnripe.png") as Texture,
+  AppleRotten: requireAsset("../Textures/ResultCards/AppleRotten.png") as Texture,
+  BananaRipe: requireAsset("../Textures/ResultCards/BananaRipe.png") as Texture,
+  BananaUnripe: requireAsset("../Textures/ResultCards/BananaUnripe.png") as Texture,
+  BananaRotten: requireAsset("../Textures/ResultCards/BananaRotten.png") as Texture,
+  PapayaRipe: requireAsset("../Textures/ResultCards/PapayaRipe.png") as Texture,
+  PapayaUnripe: requireAsset("../Textures/ResultCards/PapayaUnripe.png") as Texture,
+  PapayaRotten: requireAsset("../Textures/ResultCards/PapayaRotten.png") as Texture,
+}
+const CARD_W = 11                     // cm; images are 282 × 181
+const CARD_H = CARD_W * 181 / 282
+
+function cardKey(kind: FruitKind, r: Ripeness): string {
+  const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
+  return cap(kind) + cap(r)
+}
+
 const TITLE_SIZE = 40                // largest that keeps the longest result inside the Specs view
 const BODY_SIZE = 34
 const LABEL_W = 30
@@ -111,6 +132,9 @@ export class RipenessReader extends BaseScriptComponent {
   private labelRoot!: SceneObject
   private line1!: Text
   private line2!: Text
+  private card!: SceneObject
+  private cardMat!: Material
+  private cardShown = ""
   private labelMode: LabelMode = "hidden"
   private labelTimer = 0
 
@@ -197,6 +221,8 @@ export class RipenessReader extends BaseScriptComponent {
       labelVisible: this.labelRoot.enabled,
       line1: this.line1.text,
       line2: this.line2.text,
+      cardVisible: this.card.enabled && this.labelRoot.enabled,
+      cardImage: this.cardShown,
       camPos: cam ? this.v(cam.getWorldPosition()) : null,
       camRotInv: cam ? cam.getWorldRotation().invert() : null,
       holdPoint: this.held ? this.v(this.leftHand.holdPoint(FRUIT_SHAPE[this.held.kind].rest)) : null,
@@ -330,6 +356,8 @@ export class RipenessReader extends BaseScriptComponent {
   private setLabel(mode: LabelMode): void {
     this.labelMode = mode
     this.labelTimer = 0
+    this.card.enabled = false
+    this.cardShown = ""
     if (mode === "hidden") {
       this.line1.text = ""
       this.line2.text = ""
@@ -337,15 +365,19 @@ export class RipenessReader extends BaseScriptComponent {
       this.line1.text = "Scanning…"
       this.line2.text = ""
     } else if (mode === "result" && this.held) {
-      this.line1.text = FRUIT_NAME[this.held.kind]
-      this.line2.text = RESULT_TEXT[this.held.ripeness]
+      // The result is the matching image card, not text.
+      this.line1.text = ""
+      this.line2.text = ""
+      this.cardShown = cardKey(this.held.kind, this.held.ripeness)
+      this.cardMat.mainPass.baseTex = CARD_TEX[this.cardShown]
+      this.card.enabled = true
     } else if (mode === "hint") {
       this.line1.text = "Hold a fruit to scan"
       this.line2.text = ""
     }
     this.labelRoot.enabled = mode !== "hidden"
     this.placeLabel()
-    this.log(`label ${mode}${mode === "result" ? ` "${this.line1.text} | ${this.line2.text}"` : ""}`)
+    this.log(`label ${mode}${mode === "result" ? ` card=${this.cardShown}` : ""}`)
   }
 
   private placeLabel(): void {
@@ -504,6 +536,33 @@ export class RipenessReader extends BaseScriptComponent {
     // Text block centred on the label anchor (12 cm right of the fruit).
     this.line1 = textLine(block, "Line1", TITLE_SIZE, 1.1, HorizontalAlignment.Center)
     this.line2 = textLine(block, "Line2", BODY_SIZE, -0.9, HorizontalAlignment.Center)
+
+    // Result card: a textured quad centred on the label anchor.
+    this.card = global.scene.createSceneObject("ResultCard")
+    this.card.setParent(this.labelRoot)
+    const mb = new MeshBuilder([
+      {name: "position", components: 3},
+      {name: "normal", components: 3, normalized: true},
+      {name: "texture0", components: 2},
+    ])
+    mb.topology = MeshTopology.Triangles
+    mb.indexType = MeshIndexType.UInt16
+    const w = CARD_W / 2
+    const h = CARD_H / 2
+    mb.appendVerticesInterleaved([
+      -w, -h, 0, 0, 0, 1, 0, 0,
+      w, -h, 0, 0, 0, 1, 1, 0,
+      w, h, 0, 0, 0, 1, 1, 1,
+      -w, h, 0, 0, 0, 1, 0, 1,
+    ])
+    mb.appendIndices([0, 1, 2, 0, 2, 3])
+    mb.updateMesh()
+    const rmv = this.card.createComponent("Component.RenderMeshVisual") as RenderMeshVisual
+    rmv.mesh = mb.getMesh()
+    this.cardMat = CARD_MAT.clone()
+    rmv.mainMaterial = this.cardMat
+    rmv.setRenderOrder(206)
+    this.card.enabled = false
     this.labelRoot.enabled = false
   }
 

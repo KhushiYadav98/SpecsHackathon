@@ -26,7 +26,6 @@ const WOOD_DARK = rgb(0.40, 0.25, 0.13)
 const WOOD_LIGHT = rgb(0.70, 0.50, 0.30)
 const CANVAS = rgb(0.86, 0.76, 0.58)
 const BLUE = rgb(0.22, 0.33, 0.58)
-const BURLAP = rgb(0.80, 0.68, 0.50)
 
 const POST_X = 88
 const POST_FRONT_Z = -112
@@ -170,26 +169,6 @@ function buildCounter(root: SceneObject): void {
     // Top board with an overhang, plus an edge trim.
     addBox(b, new vec3(0, COUNTER_TOP_Y - 2.5, cz + 2), new vec3(COUNTER_W + 10, 5, COUNTER_D + 8), WOOD_LIGHT)
     addBox(b, new vec3(0, COUNTER_TOP_Y - 6, frontZ + 6), new vec3(COUNTER_W + 10, 3, 2), WOOD_DARK)
-    // Burlap cloth over the front with blue stripes.
-    const z = frontZ + 0.9
-    const top = COUNTER_TOP_Y - 7
-    const bot = top - 62
-    addQuad(b, new vec3(-58, bot, z), new vec3(58, bot, z), new vec3(58, top, z), new vec3(-58, top, z), BURLAP)
-    for (const sx of [22, 30]) {
-      addQuad(b, new vec3(sx, bot, z + 0.1), new vec3(sx + 3, bot, z + 0.1), new vec3(sx + 3, top, z + 0.1), new vec3(sx, top, z + 0.1), BLUE)
-    }
-    for (const sy of [bot + 6, bot + 11]) {
-      addQuad(b, new vec3(-58, sy, z + 0.12), new vec3(58, sy, z + 0.12), new vec3(58, sy + 2.5, z + 0.12), new vec3(-58, sy + 2.5, z + 0.12), BLUE)
-    }
-    // A simple star on the cloth.
-    const sc = new vec3(-6, bot + 26, z + 0.15)
-    for (let k = 0; k < 5; k++) {
-      const a = Math.PI / 2 + k * (Math.PI * 2 / 5)
-      const tip = sc.add(new vec3(Math.cos(a) * 9, Math.sin(a) * 9, 0))
-      const l = sc.add(new vec3(Math.cos(a + 0.63) * 3.6, Math.sin(a + 0.63) * 3.6, 0))
-      const r = sc.add(new vec3(Math.cos(a - 0.63) * 3.6, Math.sin(a - 0.63) * 3.6, 0))
-      addQuad(b, r, tip, l, sc, BLUE)
-    }
   })
 }
 

@@ -4,10 +4,8 @@
 // devpost/Images/GrabAndPinchRef.png). A grabbed fruit rests in the palm.
 // On Specs the user's real left hand does this. Built by RipenessReader.
 
-import {addCapsule, meshObject, rgb} from "./MeshKit"
-
-const SKIN = rgb(0.93, 0.76, 0.63)
-const SLEEVE = rgb(0.17, 0.21, 0.30)
+import {meshObject} from "./MeshKit"
+import {addArm, addFinger, addPalm, HandFrame, hp, hv, INDEX, MIDDLE, PINKY, RING, THUMB, withCurls} from "./Hand"
 
 // Camera-relative placement (cm): left, down, ahead.
 const OFFSET = new vec3(-9, -10, -50)
@@ -27,28 +25,24 @@ export class HoldHand {
     this.root = global.scene.createSceneObject("LeftHand (holds fruit, stand-in)")
     this.root.setParent(parent)
     this.root.getTransform().setLocalScale(new vec3(HAND_SCALE, HAND_SCALE, HAND_SCALE))
+    // Left hand, palm up: thumb toward -X, back of the hand down (-Y), fingers -Z.
+    const F: HandFrame = {o: new vec3(0, 0, 0.3), t: new vec3(-1, 0, 0), d: new vec3(0, -1, 0), f: new vec3(0, 0, -1)}
     meshObject(this.root, "HandMesh", (b) => {
-      // Metacarpals: index (-X, next to the thumb) .. pinky (+X).
-      const xs = [-2.5, -0.8, 0.9, 2.5]
-      const len = [1.0, 1.08, 1.0, 0.8]
-      const rad = [0.9, 0.95, 0.9, 0.75]
-      xs.forEach((x, i) => {
-        addCapsule(b, new vec3(x * 0.6, 0, 3.5), new vec3(x, 0.3, -3.4), 1.35, SKIN)
-        const k = new vec3(x, 0.3, -3.4)
-        const m = k.add(new vec3(x * 0.05, 1.9, -3.0).uniformScale(len[i]))
-        const t = m.add(new vec3(0, 2.6, -0.5).uniformScale(len[i]))
-        addCapsule(b, k, m, rad[i], SKIN)
-        addCapsule(b, m, t, rad[i] * 0.9, SKIN)
-      })
-      // Thumb wraps up the left side.
-      const tr = new vec3(-3.2, 0, 2.0)
-      const tm = new vec3(-5.3, 1.8, -0.8)
-      const tt = new vec3(-5.5, 4.0, -3.0)
-      addCapsule(b, tr, tm, 1.1, SKIN)
-      addCapsule(b, tm, tt, 0.95, SKIN)
-      // Wrist, forearm, denim sleeve.
-      addCapsule(b, new vec3(0, -0.3, 3.5), new vec3(0.6, -3.6, 17), 2.5, SKIN)
-      addCapsule(b, new vec3(0.5, -3.0, 13), new vec3(1.4, -7.0, 32), 3.5, SLEEVE)
+      addPalm(b, F)
+      // Fingers cupped upward around the fruit, fanned slightly.
+      const fingers: [number, number, typeof INDEX, number[]][] = [
+        [3.0, 0.07, INDEX, [0.32, 0.42, 0.3]],
+        [1.0, 0, MIDDLE, [0.36, 0.46, 0.32]],
+        [-1.0, -0.06, RING, [0.4, 0.5, 0.34]],
+        [-2.8, -0.14, PINKY, [0.48, 0.56, 0.36]],
+      ]
+      for (const [t, spread, spec, curls] of fingers) {
+        addFinger(b, hp(F, t, 0.05, 3.6), hv(F, spread, 0, 1), hv(F, 0, 1, 0), withCurls(spec, curls))
+      }
+      // Thumb: out from the base of the palm, rising along the fruit's side.
+      addFinger(b, hp(F, 2.6, -0.45, -1.5), hv(F, 0.75, -0.55, 0.6), hv(F, 0.45, 1, 0), withCurls(THUMB, [0, 0.18, 0.22]), false)
+      // Forearm angling down and back toward the body; denim sleeve.
+      addArm(b, F, hp(F, -0.6, 3.4, -16.5), 9.5)
     })
   }
 
