@@ -134,7 +134,9 @@ export class RipenessReader extends BaseScriptComponent {
     this.createEvent("KeyPressEvent").bind((e: KeyPressEvent) => {
       if (e.key === Keys.G) this.pressG()
     })
-    this.createEvent("UpdateEvent").bind(() => this.onUpdate())
+    // LateUpdate: runs after the camera has moved this frame, so the hands and
+    // held fruit never lag one frame behind the view (that lag reads as jitter).
+    this.createEvent("LateUpdateEvent").bind(() => this.onUpdate())
     // IK subscriptions bind at OnStart (IK init order rule).
     this.createEvent("OnStartEvent").bind(() => {
       try {
@@ -381,7 +383,7 @@ export class RipenessReader extends BaseScriptComponent {
       this.log(`camera pos=${this.camera.getTransform().getWorldPosition()}`)
     }
     this.pollInteractors(dt)
-    this.rightHand.setActive(this.pinchDown || this.labelMode === "scanning")
+    this.rightHand.setActive(this.labelMode === "scanning")
     this.leftHand.update(dt, this.camera)
     this.rightHand.update(dt, this.camera)
     this.updateFruits(dt)

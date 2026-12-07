@@ -91,7 +91,7 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
         this.rr().pressG()
         this.check(`G-releases-${id}`, this.rr().getState().held === null, "")
       }},
-      {wait: 0.75, run: () => {
+      {wait: 1.7, run: () => {
         const f = this.fruit(id)
         this.check(`back-in-crate-${id}`, f.atHome, `pos=${f.pos.map((v: number) => v.toFixed(1))}`)
         const rp = this.rr().getState().ripples
@@ -122,7 +122,11 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
       const h = this.rr().getState()
       this.check("hint-shown", h.labelMode === "hint" && h.line1 === "Hold a fruit to scan", `line1="${h.line1}"`)
     }})
-    S.push({wait: 2.2, run: () => {
+    S.push({wait: 0.3, run: () => {
+      const rp = this.rr().getState().ripples
+      this.check("no-ripples-without-scan", rp === 0, `ripples=${rp}`)
+    }})
+    S.push({wait: 1.9, run: () => {
       this.check("hint-hides-after-2s", this.rr().getState().labelMode === "hidden", "")
     }})
     for (const id of Object.keys(EXPECT)) S.push(...this.scanCase(id))

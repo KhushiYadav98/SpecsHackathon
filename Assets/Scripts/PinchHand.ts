@@ -4,8 +4,8 @@
 // right hand is only the mouse cursor, so this draws a translucent right hand in
 // the lower-right of the view (reference: devpost/Images/handRef.png). While
 // the mouse button (or real pinch) is held the thumb and index stay closed and
-// open on release. While pinching or scanning, soft yellow glow ripples spread
-// out from the pinch point.
+// open on release. While a fruit is being scanned, soft yellow glow ripples
+// spread out from the pinch point.
 //
 // Built by RipenessReader; not a component. Sits lower-right so the result
 // label (12 cm right of the held fruit) stays clear of it.
@@ -21,7 +21,6 @@ const OFFSET_RIGHT = 12
 const OFFSET_DOWN = 9.5
 const OFFSET_AHEAD = 46
 const HAND_SCALE = 0.85
-const FOLLOW_RATE = 10            // higher = snappier follow
 // Pose (as in handRef.png): forearm rising from the lower left, thumb pointing
 // up, index curling over the top, pinch facing the user.
 // Applied in order: YAW (back of hand turned 45° toward the user, thumb side
@@ -39,15 +38,17 @@ const THUMB_ROOT = new vec3(-1.8, 0, 3.4)
 const THUMB_TIP = new vec3(-3.9, 5.2, 1.0)      // relative to THUMB_ROOT, at rest
 const PINCH_POINT = new vec3(-7.0, 4.6, 4.2)    // where the tips meet
 const OPEN_GAP = 2.2                            // each tip's distance from the pinch point when open
+const CLOSED_GAP = 0.45                         // tips touch without sinking into each other
 
 // Glow ripples (hand-local cm, before HAND_SCALE).
-const RIPPLE_COUNT = 4
-const RIPPLE_LIFE = 1.0          // seconds a ripple takes to spread and fade
-const RIPPLE_EVERY = 0.28        // spawn interval while active
+const RIPPLE_COUNT = 5
+const RIPPLE_LIFE = 1.7          // seconds a ripple takes to spread and fade
+const RIPPLE_EVERY = 0.5         // spawn interval while active
 const RIPPLE_R0 = 0.8
 const RIPPLE_R1 = 5.0
 const RIPPLE_W = 0.55            // glow band half-width at unit radius
 const GLOW = new vec4(1.0, 0.82, 0.25, 1)
+const GLOW_STRENGTH = 0.5        // peak brightness (additive)
 const RIPPLE_SEGS = 48
 
 function shade(c: vec4, n: vec3): vec4 {
@@ -189,11 +190,10 @@ export class PinchHand {
   private ripples: GlowRing[] = []
   private rippleRoot: SceneObject
   private spawnTimer = 0
-  private active = false   // pinching or scanning → emit ripples
+  private active = false   // a fruit is scanning → emit ripples
   private animT = 10     // seconds since the last pulse (large = idle)
   private held = false   // mouse button / real pinch currently down
   private closed = 0     // smoothed closure: 0 = open, 1 = pinched
-  private placed = false
   private readonly localRot = quat.angleAxis(ROLL_Z, vec3.forward())
     .multiply(quat.angleAxis(TILT_X, vec3.right()))
     .multiply(quat.angleAxis(YAW_Y, vec3.up()))
@@ -260,7 +260,7 @@ export class PinchHand {
     this.held = down
   }
 
-  /** Emit glow ripples while true (pinch held or scan running). */
+  /** Emit glow ripples while true (a fruit is being scanned). */
   setActive(on: boolean): void {
     if (on && !this.active) this.spawnTimer = RIPPLE_EVERY   // first ripple at once
     this.active = on
@@ -279,8 +279,10 @@ export class PinchHand {
   update(dt: number, camera: SceneObject | null): void {
     this.animT += dt
     // Close in ~0.12 s, open in ~0.25 s; stay closed while held.
-    const want = this.held || this.animT < 0.25 ? 1 : 0
-    this.closed = want > this.closed
+    // (Close while wanted, else open. Comparing against `closed` made a fully
+    // closed hand fall back open every other frame — the jitter.)
+    const closing = this.held || this.animT < 0.25
+    this.closed = closing
       ? Math.min(1, this.closed + dt / 0.12)
       : Math.max(0, this.closed - dt / 0.25)
     const c = this.closed
@@ -295,15 +297,9 @@ export class PinchHand {
         .add(look.uniformScale(OFFSET_AHEAD))
       const targetRot = ct.getWorldRotation().multiply(this.localRot)
       const rt = this.root.getTransform()
-      if (!this.placed) {
-        rt.setWorldPosition(target)
-        rt.setWorldRotation(targetRot)
-        this.placed = true
-      } else {
-        const k = 1 - Math.exp(-dt * FOLLOW_RATE)
-        rt.setWorldPosition(vec3.lerp(rt.getWorldPosition(), target, k))
-        rt.setWorldRotation(quat.slerp(rt.getWorldRotation(), targetRot, k))
-      }
+      // Rigidly locked to the view (smoothing lagged the camera and shook).
+      rt.setWorldPosition(target)
+      rt.setWorldRotation(targetRot)
       // Ripples face the user.
       this.rippleRoot.getTransform().setWorldRotation(ct.getWorldRotation())
     }
@@ -330,15 +326,15 @@ export class PinchHand {
       const ease = 1 - Math.pow(1 - t, 2)          // fast start, slow end
       const rad = RIPPLE_R0 + (RIPPLE_R1 - RIPPLE_R0) * ease
       r.obj.getTransform().setLocalScale(new vec3(rad, rad, 1))
-      const fadeIn = Math.min(1, t / 0.12)
-      r.setAlpha(fadeIn * Math.pow(1 - t, 1.6))
+      const fadeIn = Math.min(1, t / 0.15)
+      r.setAlpha(GLOW_STRENGTH * fadeIn * Math.pow(1 - t, 1.6))
       r.obj.enabled = t < 1
     }
   }
 
   // Aim and stretch the index and thumb so their tips sit on the targets.
   private pose(c: number): void {
-    const gap = OPEN_GAP * (1 - c)
+    const gap = CLOSED_GAP + (OPEN_GAP - CLOSED_GAP) * (1 - c)
     this.aim(this.index, INDEX_ROOT, INDEX_TIP, PINCH_POINT.add(this.sep.uniformScale(gap)))
     this.aim(this.thumb, THUMB_ROOT, THUMB_TIP, PINCH_POINT.sub(this.sep.uniformScale(gap)))
   }

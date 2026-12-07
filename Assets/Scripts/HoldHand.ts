@@ -12,7 +12,6 @@ const SLEEVE = rgb(0.17, 0.21, 0.30)
 // Camera-relative placement (cm): left, down, ahead.
 const OFFSET = new vec3(-9, -10, -50)
 const HAND_SCALE = 0.9
-const FOLLOW_RATE = 10
 // Palm tilted toward the user, fingers pointing forward-right.
 const YAW = -0.35
 const PITCH = 0.2
@@ -22,7 +21,6 @@ const PALM_TOP = new vec3(0, 1.2, -0.8)   // surface a held fruit rests on
 
 export class HoldHand {
   readonly root: SceneObject
-  private placed = false
   private readonly localRot = quat.angleAxis(YAW, vec3.up()).multiply(quat.angleAxis(PITCH, vec3.right()))
 
   constructor(parent: SceneObject) {
@@ -79,14 +77,8 @@ export class HoldHand {
     const target = ct.getWorldPosition().add(cr.multiplyVec3(OFFSET))
     const targetRot = cr.multiply(this.localRot)
     const rt = this.root.getTransform()
-    if (!this.placed) {
-      rt.setWorldPosition(target)
-      rt.setWorldRotation(targetRot)
-      this.placed = true
-    } else {
-      const k = 1 - Math.exp(-dt * FOLLOW_RATE)
-      rt.setWorldPosition(vec3.lerp(rt.getWorldPosition(), target, k))
-      rt.setWorldRotation(quat.slerp(rt.getWorldRotation(), targetRot, k))
-    }
+    // Rigidly locked to the view (smoothing lagged the camera and shook).
+    rt.setWorldPosition(target)
+    rt.setWorldRotation(targetRot)
   }
 }
