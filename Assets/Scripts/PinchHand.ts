@@ -2,23 +2,24 @@
 //
 // On Specs the user's real right hand pinches. In the Lens Studio preview the
 // right hand is only the mouse cursor, so this draws a translucent right hand in
-// the lower-right of the view (reference: devpost/Images/handRef.png) with a
-// gold ring at the thumb–index pinch point. pulse() plays a pinch: the thumb and
-// index close, the ring pulses, then they open again.
+// the lower-right of the view (reference: devpost/Images/handRef.png). While
+// the mouse button (or real pinch) is held the thumb and index stay closed and
+// open on release. While pinching or scanning, soft yellow glow ripples spread
+// out from the pinch point.
 //
-// Built by RipenessReader; not a component.
+// Built by RipenessReader; not a component. Sits lower-right so the result
+// label (12 cm right of the held fruit) stays clear of it.
 
 const MAT = requireAsset("../Materials/PropMat.mat") as Material
 
 const SKIN = new vec4(0.93, 0.76, 0.63, 1)
-const GOLD = new vec4(1.0, 0.76, 0.28, 1)
-const WHITE = new vec4(1, 1, 1, 1)
+const SLEEVE = new vec4(0.17, 0.21, 0.30, 1)
 const LIGHT = new vec3(0.3, 0.8, 0.5).normalize()
 
 // Placement relative to the camera (cm): lower-right, at arm's length.
-const OFFSET_RIGHT = 7
-const OFFSET_DOWN = 9
-const OFFSET_AHEAD = 40
+const OFFSET_RIGHT = 12
+const OFFSET_DOWN = 9.5
+const OFFSET_AHEAD = 46
 const HAND_SCALE = 0.85
 const FOLLOW_RATE = 10            // higher = snappier follow
 // Pose (as in handRef.png): forearm rising from the lower left, thumb pointing
@@ -39,7 +40,15 @@ const THUMB_TIP = new vec3(-3.9, 5.2, 1.0)      // relative to THUMB_ROOT, at re
 const PINCH_POINT = new vec3(-7.0, 4.6, 4.2)    // where the tips meet
 const OPEN_GAP = 2.2                            // each tip's distance from the pinch point when open
 
-const RING_R = 2.0
+// Glow ripples (hand-local cm, before HAND_SCALE).
+const RIPPLE_COUNT = 4
+const RIPPLE_LIFE = 1.0          // seconds a ripple takes to spread and fade
+const RIPPLE_EVERY = 0.28        // spawn interval while active
+const RIPPLE_R0 = 0.8
+const RIPPLE_R1 = 5.0
+const RIPPLE_W = 0.55            // glow band half-width at unit radius
+const GLOW = new vec4(1.0, 0.82, 0.25, 1)
+const RIPPLE_SEGS = 48
 
 function shade(c: vec4, n: vec3): vec4 {
   const k = 0.6 + 0.4 * Math.max(0, n.dot(LIGHT))
@@ -94,61 +103,96 @@ function addCapsule(b: MeshBuilder, from: vec3, to: vec3, r: number, color: vec4
   b.appendIndices(idx)
 }
 
-// Flat annulus in the XY plane facing +Z (and -Z).
-function addFlatRing(b: MeshBuilder, r: number, w: number, color: vec4, segs = 40): void {
-  const base = b.getVerticesCount()
-  const data: number[] = []
-  const idx: number[] = []
-  for (const nz of [1, -1]) {
-    const off = base + data.length / 10
-    for (let i = 0; i <= segs; i++) {
-      const t = (i / segs) * Math.PI * 2
-      for (const rr of [r - w / 2, r + w / 2]) {
-        data.push(Math.cos(t) * rr, Math.sin(t) * rr, 0, 0, 0, nz, color.x, color.y, color.z, color.w)
-      }
-    }
-    for (let i = 0; i < segs; i++) {
-      const p = off + i * 2
-      if (nz > 0) idx.push(p, p + 1, p + 2, p + 1, p + 3, p + 2)
-      else idx.push(p, p + 2, p + 1, p + 1, p + 2, p + 3)
-    }
-  }
-  b.appendVerticesInterleaved(data)
-  b.appendIndices(idx)
-}
-
-// Flat rectangle in the XY plane, both sides.
-function addFlatRect(b: MeshBuilder, cx: number, cy: number, w: number, h: number, color: vec4): void {
-  const base = b.getVerticesCount()
-  const data: number[] = []
-  for (const nz of [1, -1]) {
-    for (const [x, y] of [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]]) {
-      data.push(cx + x, cy + y, 0.01 * nz, 0, 0, nz, color.x, color.y, color.z, color.w)
-    }
-  }
-  b.appendVerticesInterleaved(data)
-  b.appendIndices([base, base + 1, base + 2, base, base + 2, base + 3,
-    base + 4, base + 6, base + 5, base + 4, base + 7, base + 6])
-}
-
-function meshChild(parent: SceneObject, name: string, build: (b: MeshBuilder) => void): SceneObject {
+function meshChild(parent: SceneObject, name: string, build: (b: MeshBuilder) => void, mat: Material = MAT): SceneObject {
   const so = global.scene.createSceneObject(name)
   so.setParent(parent)
   const b = builder()
   build(b)
   const rmv = so.createComponent("Component.RenderMeshVisual") as RenderMeshVisual
   rmv.mesh = b.getMesh()
-  rmv.mainMaterial = MAT
+  rmv.mainMaterial = mat
   b.updateMesh()
   return so
+}
+
+// Additive, always-on-top material: black = invisible, so fading a ripple is
+// just scaling its vertex colours toward black.
+function glowMaterial(): Material {
+  const m = MAT.clone()
+  m.mainPass.blendMode = BlendMode.Add
+  m.mainPass.depthTest = false
+  m.mainPass.depthWrite = false
+  return m
+}
+
+// Unit-radius soft ring in the XY plane: three vertex rows (inner dark, mid
+// bright, outer dark) so additive blending reads as a glow. Double-sided.
+class GlowRing {
+  readonly obj: SceneObject
+  private readonly b: MeshBuilder
+  private readonly base: number[] = []   // per-vertex brightness 0..1
+  age = RIPPLE_LIFE                      // >= LIFE = idle
+  private shown = -1
+
+  constructor(parent: SceneObject, name: string, mat: Material) {
+    this.obj = global.scene.createSceneObject(name)
+    this.obj.setParent(parent)
+    this.b = builder()
+    const data: number[] = []
+    const idx: number[] = []
+    const rows: [number, number][] = [[1 - RIPPLE_W, 0], [1, 1], [1 + RIPPLE_W * 0.6, 0]]
+    for (let i = 0; i <= RIPPLE_SEGS; i++) {
+      const t = (i / RIPPLE_SEGS) * Math.PI * 2
+      for (const [r, k] of rows) {
+        data.push(Math.cos(t) * r, Math.sin(t) * r, 0, 0, 0, 1, 0, 0, 0, 1)
+        this.base.push(k)
+      }
+    }
+    for (let i = 0; i < RIPPLE_SEGS; i++) {
+      for (let j = 0; j < 2; j++) {
+        const a = i * 3 + j
+        const c = a + 3
+        idx.push(a, a + 1, c, a + 1, c + 1, c)      // front
+        idx.push(a, c, a + 1, a + 1, c, c + 1)      // back
+      }
+    }
+    this.b.appendVerticesInterleaved(data)
+    this.b.appendIndices(idx)
+    const rmv = this.obj.createComponent("Component.RenderMeshVisual") as RenderMeshVisual
+    rmv.mesh = this.b.getMesh()
+    rmv.mainMaterial = mat
+    rmv.setRenderOrder(210)
+    this.b.updateMesh()
+    this.obj.enabled = false
+  }
+
+  /** Brightness 0..1 applied to every vertex colour. */
+  setAlpha(a: number): void {
+    const q = Math.round(a * 50) / 50
+    if (q === this.shown) return
+    this.shown = q
+    for (let v = 0; v < this.base.length; v++) {
+      const k = this.base[v] * q
+      const ring = Math.floor(v / 3)
+      const t = (ring / RIPPLE_SEGS) * Math.PI * 2
+      const r = [1 - RIPPLE_W, 1, 1 + RIPPLE_W * 0.6][v % 3]
+      this.b.setVertexInterleaved(v, [Math.cos(t) * r, Math.sin(t) * r, 0, 0, 0, 1, GLOW.x * k, GLOW.y * k, GLOW.z * k, 1])
+    }
+    this.b.updateMesh()
+  }
 }
 
 export class PinchHand {
   readonly root: SceneObject
   private index: SceneObject
   private thumb: SceneObject
-  private ring: SceneObject
+  private ripples: GlowRing[] = []
+  private rippleRoot: SceneObject
+  private spawnTimer = 0
+  private active = false   // pinching or scanning → emit ripples
   private animT = 10     // seconds since the last pulse (large = idle)
+  private held = false   // mouse button / real pinch currently down
+  private closed = 0     // smoothed closure: 0 = open, 1 = pinched
   private placed = false
   private readonly localRot = quat.angleAxis(ROLL_Z, vec3.forward())
     .multiply(quat.angleAxis(TILT_X, vec3.right()))
@@ -165,6 +209,8 @@ export class PinchHand {
       for (const z of [3.0, 1.0, -1.0, -2.8]) addCapsule(b, new vec3(0.2, -2.6, z * 0.8), new vec3(0, 3.8, z), 1.25, SKIN)
       // Forearm, running down and back out of view.
       addCapsule(b, new vec3(0.4, -2.8, 0), new vec3(1.2, -16, -1.5), 2.6, SKIN)
+      // Denim sleeve (as in the reference images).
+      addCapsule(b, new vec3(0.9, -11, -1.1), new vec3(1.8, -26, -2.4), 3.5, SLEEVE)
       // Middle, ring, pinky: curled toward the palm.
       const fingers: [number, number][] = [[1.0, 0.85], [-1.0, 0.8], [-2.8, 0.7]]
       for (const [z, r] of fingers) {
@@ -194,40 +240,50 @@ export class PinchHand {
       addCapsule(b, k, THUMB_TIP, 0.92, SKIN)
     })
 
-    // Gold ring at the pinch point with a white "scan" viewfinder inside.
-    this.ring = meshChild(this.root, "PinchRing", (b) => {
-      addFlatRing(b, RING_R, 0.45, GOLD)
-      addFlatRing(b, RING_R + 0.55, 0.12, new vec4(1, 0.9, 0.6, 1))
-      const s = 0.75    // half-size of the viewfinder square
-      const L = 0.55    // corner arm length
-      const T = 0.14    // line thickness
-      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
-        addFlatRect(b, sx * (s - L / 2), sy * s, L, T, WHITE)
-        addFlatRect(b, sx * s, sy * (s - L / 2), T, L, WHITE)
-      }
-    })
-    this.ring.getTransform().setLocalPosition(PINCH_POINT)
+    // Glow ripples spread from the pinch point.
+    this.rippleRoot = global.scene.createSceneObject("PinchRipples")
+    this.rippleRoot.setParent(this.root)
+    this.rippleRoot.getTransform().setLocalPosition(PINCH_POINT)
+    const gm = glowMaterial()
+    for (let i = 0; i < RIPPLE_COUNT; i++) this.ripples.push(new GlowRing(this.rippleRoot, `Ripple${i}`, gm))
 
     this.pose(0)
   }
 
-  /** Play one pinch (close, hold, open). */
+  /** Play one short pinch (close, hold, open) — for events with no release. */
   pulse(): void {
     this.animT = 0
   }
 
+  /** Keep the fingers pinched while `down` (mouse button held / real pinch). */
+  setHeld(down: boolean): void {
+    this.held = down
+  }
+
+  /** Emit glow ripples while true (pinch held or scan running). */
+  setActive(on: boolean): void {
+    if (on && !this.active) this.spawnTimer = RIPPLE_EVERY   // first ripple at once
+    this.active = on
+  }
+
+  /** Number of ripples currently visible (for tests). */
+  visibleRipples(): number {
+    return this.ripples.filter((r) => r.obj.enabled).length
+  }
+
   /** 0 = open, 1 = closed. */
   closure(): number {
-    const t = this.animT
-    if (t < 0.12) return t / 0.12
-    if (t < 0.25) return 1
-    if (t < 0.5) return 1 - (t - 0.25) / 0.25
-    return 0
+    return this.closed
   }
 
   update(dt: number, camera: SceneObject | null): void {
     this.animT += dt
-    const c = this.closure()
+    // Close in ~0.12 s, open in ~0.25 s; stay closed while held.
+    const want = this.held || this.animT < 0.25 ? 1 : 0
+    this.closed = want > this.closed
+      ? Math.min(1, this.closed + dt / 0.12)
+      : Math.max(0, this.closed - dt / 0.25)
+    const c = this.closed
     this.pose(c)
 
     if (camera) {
@@ -248,11 +304,36 @@ export class PinchHand {
         rt.setWorldPosition(vec3.lerp(rt.getWorldPosition(), target, k))
         rt.setWorldRotation(quat.slerp(rt.getWorldRotation(), targetRot, k))
       }
-      // Ring faces the user and pulses with the pinch.
-      this.ring.getTransform().setWorldRotation(ct.getWorldRotation())
+      // Ripples face the user.
+      this.rippleRoot.getTransform().setWorldRotation(ct.getWorldRotation())
     }
-    const s = 1 + 0.35 * c
-    this.ring.getTransform().setLocalScale(new vec3(s, s, s))
+    this.updateRipples(dt)
+  }
+
+  private updateRipples(dt: number): void {
+    if (this.active) {
+      this.spawnTimer += dt
+      if (this.spawnTimer >= RIPPLE_EVERY) {
+        const free = this.ripples.find((r) => r.age >= RIPPLE_LIFE)
+          ?? this.ripples.reduce((a, b) => (a.age > b.age ? a : b))
+        free.age = 0
+        this.spawnTimer = 0
+      }
+    }
+    for (const r of this.ripples) {
+      if (r.age >= RIPPLE_LIFE) {
+        r.obj.enabled = false
+        continue
+      }
+      r.age += dt
+      const t = Math.min(1, r.age / RIPPLE_LIFE)
+      const ease = 1 - Math.pow(1 - t, 2)          // fast start, slow end
+      const rad = RIPPLE_R0 + (RIPPLE_R1 - RIPPLE_R0) * ease
+      r.obj.getTransform().setLocalScale(new vec3(rad, rad, 1))
+      const fadeIn = Math.min(1, t / 0.12)
+      r.setAlpha(fadeIn * Math.pow(1 - t, 1.6))
+      r.obj.enabled = t < 1
+    }
   }
 
   // Aim and stretch the index and thumb so their tips sit on the targets.

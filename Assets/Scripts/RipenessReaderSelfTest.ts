@@ -1,13 +1,25 @@
 // RipenessReaderSelfTest.ts — TEMPORARY in-Lens logic test (not LEAF).
 // LEAF could not be installed (Lens Studio offline). This drives the same
-// public hooks a LEAF scenario would (moveHand / pressG / pinch / getState)
-// and prints "[RRTEST] <criterion> PASS|FAIL ..." lines, then "RRTEST_DONE".
-// Keyboard keys and real WASD walking cannot be injected from script; those
-// parts stay manual checks.
+// public hooks a LEAF scenario would (aimAt / pressG / pinch / getState) and
+// prints "[RRTEST] <criterion> PASS|FAIL ..." lines, then "RRTEST_DONE".
+// Real key presses, mouse clicks and camera walking cannot be injected from
+// script; those stay manual checks.
 
 import {RipenessReader} from "./RipenessReader"
 
 type Step = {wait?: number; run?: () => void}
+
+const EXPECT: Record<string, [string, string]> = {
+  apple_ripe: ["Apple", "Ripe! Good to eat!"],
+  apple_unripe: ["Apple", "Unripe! Not good enough to buy"],
+  apple_rotten: ["Apple", "Rotten!"],
+  banana_ripe: ["Banana", "Ripe! Good to eat!"],
+  banana_unripe: ["Banana", "Unripe! Not good enough to buy"],
+  banana_rotten: ["Banana", "Rotten!"],
+  papaya_ripe: ["Papaya", "Ripe! Good to eat!"],
+  papaya_unripe: ["Papaya", "Unripe! Not good enough to buy"],
+  papaya_rotten: ["Papaya", "Rotten!"],
+}
 
 @component
 export class RipenessReaderSelfTest extends BaseScriptComponent {
@@ -26,70 +38,65 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
   }
 
   private check(name: string, ok: boolean, detail: string): void {
-    const line = `[RRTEST] ${name} ${ok ? "PASS" : "FAIL"} ${detail}`
     this.results.push(`${name}:${ok ? "PASS" : "FAIL"}`)
-    print(line)
+    print(`[RRTEST] ${name} ${ok ? "PASS" : "FAIL"} ${detail}`)
   }
 
-  private moveGripTo(target: number[], lift = 0): void {
-    const g = this.rr().getState().grip
-    this.rr().moveHand(target[0] - g[0], target[1] + lift - g[1], target[2] - g[2])
-  }
-
-  private tomato(id: string): any {
-    return this.rr().getState().tomatoes.find((t: any) => t.id === id)
+  private fruit(id: string): any {
+    return this.rr().getState().fruits.find((f: any) => f.id === id)
   }
 
   private dist(a: number[], b: number[]): number {
     return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
   }
 
-  private scanCase(id: string, expected: string): Step[] {
+  private scanCase(id: string): Step[] {
+    const [name, result] = EXPECT[id]
     return [
       {run: () => {
-        this.moveGripTo(this.tomato(id).home, 4)
-        this.rr().pressG()
+        this.rr().aimAt(id)
         const s = this.rr().getState()
-        this.check(`C2-grab-${id}`, s.held === id, `held=${s.held}`)
-        this.rr().moveHand(0, 25, 0)  // lift it above the table
-        const t = this.tomato(id)
-        this.check(`C2-follows-${id}`, this.dist(t.pos, this.rr().getState().grip) < 0.01 && !t.atHome,
-          `tomatoPos=${t.pos.map((v: number) => v.toFixed(1))}`)
+        this.check(`ray-highlights-${id}`, s.hovered === id && s.highlightVisible, `hovered=${s.hovered}`)
+        this.rr().pressG()
+        const s2 = this.rr().getState()
+        this.check(`G-grabs-${id}`, s2.held === id && !s2.highlightVisible, `held=${s2.held}`)
+      }},
+      {wait: 0.45, run: () => {
+        const s = this.rr().getState()
+        const f = this.fruit(id)
+        this.check(`in-left-hand-${id}`, s.flying === 0 && this.dist(f.pos, s.holdPoint) < 0.5 && !f.atHome,
+          `d=${this.dist(f.pos, s.holdPoint).toFixed(2)}`)
         this.rr().pinch("selftest")
         const s2 = this.rr().getState()
-        this.check(`C3-scanning-${id}`, s2.labelMode === "scanning" && s2.line1 === "Scanning…" && s2.labelVisible,
-          `mode=${s2.labelMode} line1="${s2.line1}"`)
+        this.check(`scanning-${id}`, s2.labelMode === "scanning" && s2.line1 === "Scanning…" && s2.labelVisible, `line1="${s2.line1}"`)
       }},
       {wait: 0.5, run: () => {
         const s = this.rr().getState()
-        this.check(`C3-still-scanning-at-0.5s-${id}`, s.labelMode === "scanning", `mode=${s.labelMode}`)
+        this.check(`still-scanning-0.5s-${id}`, s.labelMode === "scanning", "")
+        this.check(`ripples-while-scanning-${id}`, s.ripples > 0, `ripples=${s.ripples}`)
       }},
-      {wait: 0.7, run: () => {
+      {wait: 0.65, run: () => {
         const s = this.rr().getState()
-        const t = this.tomato(id)
-        const off = [s.label[0] - t.pos[0], s.label[1] - t.pos[1], s.label[2] - t.pos[2]]
-        this.check(`C3-result-${id}`, s.labelMode === "result" && s.line1 === "Tomato" && s.line2 === expected,
-          `"${s.line1} | ${s.line2}"`)
-        this.check(`C3-placement-${id}`, Math.abs(off[0] - 12) < 0.5 && Math.abs(off[1]) < 0.5 && Math.abs(off[2] - 8) < 0.5,
-          `labelOffset=${off.map((v) => v.toFixed(1))}`)
-        this.rr().moveHand(5, 3, 0)
-        const s2 = this.rr().getState()
-        const t2 = this.tomato(id)
-        this.check(`C3-label-follows-${id}`, Math.abs(s2.label[0] - t2.pos[0] - 12) < 0.5,
-          `afterMove dx=${(s2.label[0] - t2.pos[0]).toFixed(1)}`)
-      }},
-      {wait: 0.1, run: () => {
+        this.check(`result-${id}`, s.labelMode === "result" && s.line1 === name && s.line2 === result, `"${s.line1} | ${s.line2}"`)
+        // Label 12 cm right of the fruit and 8 cm nearer the user (camera space).
+        const f = this.fruit(id)
+        const off = (s.camRotInv as quat).multiplyVec3(new vec3(s.label[0] - f.pos[0], s.label[1] - f.pos[1], s.label[2] - f.pos[2]))
+        this.check(`placement-${id}`, Math.abs(off.x - 12) < 0.5 && Math.abs(off.y) < 0.5 && Math.abs(off.z - 8) < 0.5,
+          `camOffset=(${off.x.toFixed(1)}, ${off.y.toFixed(1)}, ${off.z.toFixed(1)})`)
         this.rr().pinch("selftest")
-        const s = this.rr().getState()
-        this.check(`C4-hide-${id}`, s.labelMode === "hidden" && !s.labelVisible, `mode=${s.labelMode}`)
+        const s2 = this.rr().getState()
+        this.check(`pinch-hides-${id}`, s2.labelMode === "hidden" && !s2.labelVisible, `mode=${s2.labelMode}`)
       }},
-      {wait: 0.3, run: () => {
+      {wait: 0.2, run: () => {
         this.rr().pressG()
-        const s = this.rr().getState()
-        const t = this.tomato(id)
-        this.check(`C5-release-${id}`, s.held === null && t.atHome, `held=${s.held} atHome=${t.atHome}`)
+        this.check(`G-releases-${id}`, this.rr().getState().held === null, "")
       }},
-      {wait: 0.2},
+      {wait: 0.75, run: () => {
+        const f = this.fruit(id)
+        this.check(`back-in-crate-${id}`, f.atHome, `pos=${f.pos.map((v: number) => v.toFixed(1))}`)
+        const rp = this.rr().getState().ripples
+        this.check(`ripples-gone-after-${id}`, rp === 0, `ripples=${rp}`)
+      }},
     ]
   }
 
@@ -97,56 +104,42 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
     const S = this.steps
     S.push({wait: 0.5, run: () => {
       const s = this.rr().getState()
-      const ids = s.tomatoes.map((t: any) => t.id).join(",")
-      const onTable = s.tomatoes.every((t: any) => t.atHome && t.visible && t.pos[1] > s.tableTopY && t.pos[1] < s.tableTopY + 7)
-      const xs = s.tomatoes.map((t: any) => t.pos[0])
-      this.check("C1-table-and-3-tomatoes", ids === "green,red,brown" && onTable && Math.abs(xs[1] - xs[0] - 20) < 0.01,
-        `ids=${ids} onTable=${onTable}`)
-      // C2 hand movement (arrow/I/K mapping calls moveHand)
-      const h0 = s.hand
-      this.rr().moveHand(0, 10, 0)
-      this.rr().moveHand(-5, 0, 0)
-      this.rr().moveHand(0, 0, -6)
-      const h1 = this.rr().getState().hand
-      this.check("C2-hand-moves", Math.abs(h1[0] - h0[0] + 5) < 0.01 && Math.abs(h1[1] - h0[1] - 10) < 0.01 && Math.abs(h1[2] - h0[2] + 6) < 0.01,
-        `delta=${[h1[0] - h0[0], h1[1] - h0[1], h1[2] - h0[2]].map((v) => v.toFixed(1))}`)
-      this.rr().moveHand(5, -10, 6)
-      // G far from every tomato grabs nothing
-      this.rr().moveHand(0, 40, 0)
+      const kinds = ["apple", "banana", "papaya"]
+      const ok = kinds.every((k) => {
+        const rs = s.fruits.filter((f: any) => f.kind === k).map((f: any) => f.ripeness).sort().join(",")
+        return rs === "ripe,rotten,unripe"
+      })
+      const inCrates = s.fruits.every((f: any) => f.atHome && f.visible && f.pos[1] > s.crateRestY)
+      this.check("scene-3-crates-x-3-ripeness", s.fruits.length === 9 && ok && inCrates, `fruits=${s.fruits.length} inCrates=${inCrates}`)
+      // Ray at nothing: no highlight, G grabs nothing.
+      this.rr().aimAt("sky")
+      const s2 = this.rr().getState()
+      this.check("no-highlight-when-aiming-away", s2.hovered === null && !s2.highlightVisible, `hovered=${s2.hovered}`)
       this.rr().pressG()
-      this.check("C2-no-grab-when-far", this.rr().getState().held === null, `held=${this.rr().getState().held}`)
-      this.rr().moveHand(0, -40, 0)
-      // Empty-hand pinch shows the hint for ~2 s
+      this.check("G-grabs-nothing-when-aiming-away", this.rr().getState().held === null, "")
+      // Empty-hand pinch shows the hint.
       this.rr().pinch("selftest")
       const h = this.rr().getState()
-      this.check("hint-shown", h.labelMode === "hint" && h.line1 === "Hold a tomato to scan", `line1="${h.line1}"`)
+      this.check("hint-shown", h.labelMode === "hint" && h.line1 === "Hold a fruit to scan", `line1="${h.line1}"`)
     }})
     S.push({wait: 2.2, run: () => {
-      const s = this.rr().getState()
-      this.check("hint-hides-after-2s", s.labelMode === "hidden", `mode=${s.labelMode}`)
-      // Nearest-tomato choice: grip between green and red but closer to red
-      const r = this.tomato("red").home
-      this.moveGripTo([r[0] - 6, r[1], r[2]], 3)
-      this.rr().pressG()
-      this.check("C2-picks-nearest", this.rr().getState().held === "red", `held=${this.rr().getState().held}`)
-      this.rr().pressG()
+      this.check("hint-hides-after-2s", this.rr().getState().labelMode === "hidden", "")
     }})
-    S.push({wait: 0.1})
-    S.push(...this.scanCase("red", "Ripe! Good to eat!"))
-    S.push(...this.scanCase("green", "Unripe! Not good enough to buy"))
-    S.push(...this.scanCase("brown", "Rotten!"))
-    // Release while label showing hides it
+    for (const id of Object.keys(EXPECT)) S.push(...this.scanCase(id))
+    // Releasing while the result shows hides the label.
     S.push({run: () => {
-      this.moveGripTo(this.tomato("red").home, 4)
+      this.rr().aimAt("banana_ripe")
       this.rr().pressG()
-      this.rr().pinch("selftest")
     }})
+    S.push({wait: 0.4, run: () => this.rr().pinch("selftest")})
     S.push({wait: 1.2, run: () => {
+      const before = this.rr().getState().labelMode
       this.rr().pressG()
       const s = this.rr().getState()
-      this.check("C5-release-hides-label", s.labelMode === "hidden" && this.tomato("red").atHome, `mode=${s.labelMode}`)
+      this.check("release-hides-label", before === "result" && s.labelMode === "hidden" && s.held === null, `before=${before} after=${s.labelMode}`)
     }})
-    S.push({run: () => {
+    S.push({wait: 0.5, run: () => {
+      this.rr().aimAt(null)
       const fails = this.results.filter((r) => r.endsWith("FAIL")).length
       print(`[RRTEST] RRTEST_DONE total=${this.results.length} fail=${fails}`)
     }})

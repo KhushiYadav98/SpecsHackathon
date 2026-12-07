@@ -1,222 +1,88 @@
-// RipenessReader.ts — Ripeness Reader prototype (devpost/design-brief.md).
+// RipenessReader.ts — Ripeness Reader prototype in a market-stall preview scene.
 //
-// PREVIEW STAND-IN: real Specs would detect the fruit held in the user's real
-// left hand. Object detection cannot run in the Lens Studio preview, so this
-// script builds a virtual table with three hard-coded tomatoes and a
-// keyboard-driven virtual LEFT hand. "Scanning" looks up the held tomato's
-// predefined result. The RIGHT hand is the standard Interaction Kit hand /
-// mouse: any free pinch (mouse left-click in Interactive Preview) triggers it.
+// PREVIEW STAND-IN: real Specs would recognise the fruit in the user's real
+// left hand. Recognition cannot run in the Lens Studio preview, so this script
+// builds a code-made market stall (Market.ts) with three crates (apple, banana,
+// papaya), each holding one ripe, one unripe and one rotten fruit with a
+// predefined result.
 //
-// Keys (preview only): Arrows = left hand left/right/up/down, I/K = forward/back,
-// G = grab nearest tomato / release it back to its home spot.
-// The Specs preview keeps the arrow keys for its own camera, so they never reach
-// the Lens there. J/L (left/right) and U/O (up/down) do the same job next to I/K.
+// Preview controls:
+//   • Look/walk with the Interactive Preview camera (WASD + mouse).
+//   • The "+" in the middle of the view casts an invisible ray; the fruit it touches is
+//     highlighted.
+//   • G grabs the highlighted fruit into the virtual LEFT hand; G again puts it
+//     back in its crate.
+//   • Right-hand pinch (mouse click in the preview, real pinch on Specs) scans
+//     the held fruit: "Scanning…" for 1 s, then name + ripeness. Pinch again
+//     hides the label. Pinch with an empty hand shows a 2 s hint.
 //
-// Test hooks for LEAF: RipenessReader.instance exposes moveHand(), pressG(),
-// pinch(), getState(). Every state change also prints a "[RR]" log line.
+// Test hooks: RipenessReader.instance exposes aimAt(), pressG(), pinch(),
+// getState(). Every state change also prints an "[RR]" log line.
 
 import {HandInputData} from "InteractionKit.lspkg/Providers/HandInputData/HandInputData"
 import {InteractionManager} from "InteractionKit.lspkg/Core/InteractionManager/InteractionManager"
 import {InteractorInputType, InteractorTriggerType} from "InteractionKit.lspkg/Core/Interactor/Interactor"
 import {PinchHand} from "./PinchHand"
+import {HoldHand} from "./HoldHand"
+import {addCorners, addFlatRect, addFlatRing, meshObject, overlayMaterial, rgb} from "./MeshKit"
+import {buildFruit, FRUIT_NAME, FRUIT_SHAPE, FruitKind, RESULT_TEXT, Ripeness} from "./Fruits"
+import {buildMarket, CRATE_REST_Y, CRATE_X, CRATE_Z, FRUIT_SLOTS_X} from "./Market"
 
-// Unlit material with Vertex Color = Base Color: every mesh below carries its
-// own colours (with baked shading), so one material serves the whole scene.
-const PROP_MAT = requireAsset("../Materials/PropMat.mat") as Material
-
-// ─── World layout (cm). Camera = tracking origin at eye height, facing -Z. ───
-const EYE_HEIGHT = 150               // floor sits this far below the eyes
-const FLOOR_Y = -EYE_HEIGHT
-const TABLE_DIST = 110               // table centre, in front of the user
-const TABLE_H = 75
-const TABLE_W = 100
-const TABLE_D = 60
-const TABLE_TOP_T = 3                // tabletop thickness
-const TOP_Y = FLOOR_Y + TABLE_H      // upper surface of the tabletop
-const TOMATO_D = 7
-const TOMATO_R = TOMATO_D / 2
-const TOMATO_GAP = 20
-const HAND_START = new vec3(-35, TOP_Y + 20, -TABLE_DIST)
-
-// ─── Behaviour tuning (brief defaults) ───────────────────────────────────────
-const MOVE_KEYS = [Keys.Left, Keys.Right, Keys.Up, Keys.Down, Keys.J, Keys.L, Keys.U, Keys.O, Keys.I, Keys.K]
-const HAND_SPEED = 30                // cm / s while a key is held
-const STEP_FALLBACK = 2              // cm per key-press if KeyboardManager is missing
-// Grab reach: within GRAB_RADIUS sideways (over the table plane) and up to
-// GRAB_REACH_V above/below. Hovering over a tomato is enough; the keyboard hand
-// gives poor depth cues, so a pure 3D radius felt unreachable in testing.
-const GRAB_RADIUS = 15
-const GRAB_REACH_V = 30
-const GRIP_OFFSET = new vec3(5.5, 0, 0)   // hand-local: tomato sits against the palm (+X side)
-const HAND_YAW = -Math.PI / 4          // palm turned 45° toward the user so the hand reads from the front
-const LABEL_OFFSET = new vec3(12, 0, 8)   // right of tomato, nearer the user
+// ─── Behaviour (brief defaults) ──────────────────────────────────────────────
+const LABEL_RIGHT = 12               // label: 12 cm right of the fruit…
+const LABEL_NEARER = 8               // …and 8 cm nearer the user (camera space)
 const SCAN_SECONDS = 1.0
 const HINT_SECONDS = 2.0
+const PINCH_RELEASE_HOLD = 0.15   // s of "up" before a held pinch counts as released
 const PINCH_DEBOUNCE = 0.15          // one click can arrive via hand AND interactor
+const FLY_SECONDS = 0.3              // fruit travel time crate ↔ hand
+const RAY_MAX = 600                  // cm
+const CROSS_DIST = 50                // crosshair distance in front of the eyes
 
-// ─── Type ───────────────────────────────────────────────────────────────────
-// Text size is em-height-ish; ~48 ≈ 3 cm line at this distance. Line 1 ~2.5 cm.
-const TITLE_SIZE = 44
-const BODY_SIZE = 40
+// ─── Type ────────────────────────────────────────────────────────────────────
+const TITLE_SIZE = 40                // largest that keeps the longest result inside the Specs view
+const BODY_SIZE = 34
 const LABEL_W = 30
 const WHITE = new vec4(1, 1, 1, 1)
+const GOLD = rgb(1.0, 0.80, 0.30)
 
-type Ripeness = "ripe" | "unripe" | "rotten"
-interface TomatoData {
-  id: string
-  ripeness: Ripeness
-  color: vec4
-  result: string
-}
-
-// Predefined "detection" results — the stand-in for real recognition.
-const TOMATOES: TomatoData[] = [
-  {id: "green", ripeness: "unripe", color: new vec4(0.40, 0.80, 0.22, 1), result: "Unripe! Not good enough to buy"},
-  {id: "red", ripeness: "ripe", color: new vec4(0.95, 0.16, 0.10, 1), result: "Ripe! Good to eat!"},
-  {id: "brown", ripeness: "rotten", color: new vec4(0.58, 0.36, 0.16, 1), result: "Rotten!"},
+// Crate contents: one ripe, one unripe, one rotten each, in a mixed order.
+const CRATES: {kind: FruitKind; order: Ripeness[]}[] = [
+  {kind: "apple", order: ["ripe", "unripe", "rotten"]},
+  {kind: "banana", order: ["unripe", "rotten", "ripe"]},
+  {kind: "papaya", order: ["rotten", "ripe", "unripe"]},
 ]
 
-// Fixed light for baked shading (unlit material): from upper-front-right.
-const LIGHT = new vec3(0.4, 0.8, 0.45).normalize()
-function shade(c: vec4, n: vec3): vec4 {
-  const k = 0.55 + 0.45 * Math.max(0, n.dot(LIGHT))
-  return new vec4(c.x * k, c.y * k, c.z * k, c.w)
+interface Fruit {
+  id: string
+  kind: FruitKind
+  ripeness: Ripeness
+  obj: SceneObject
+  home: vec3
+  homeRot: quat
+  holdRot: quat        // rotation relative to the left hand while held
 }
 
-function newBuilder(): MeshBuilder {
-  const b = new MeshBuilder([
-    {name: "position", components: 3},
-    {name: "normal", components: 3, normalized: true},
-    {name: "color", components: 4},
-  ])
-  b.topology = MeshTopology.Triangles
-  b.indexType = MeshIndexType.UInt16
-  return b
-}
+type LabelMode = "hidden" | "scanning" | "result" | "hint"
 
-// Axis-aligned box centred at `c`, flat-shaded per face.
-function addBox(b: MeshBuilder, c: vec3, size: vec3, color: vec4): void {
-  const h = size.uniformScale(0.5)
-  const faces: [vec3, vec3, vec3][] = [
-    // normal, u axis, v axis   (u x v = normal → CCW seen from outside)
-    [new vec3(1, 0, 0), new vec3(0, 0, -1), new vec3(0, 1, 0)],
-    [new vec3(-1, 0, 0), new vec3(0, 0, 1), new vec3(0, 1, 0)],
-    [new vec3(0, 1, 0), new vec3(1, 0, 0), new vec3(0, 0, -1)],
-    [new vec3(0, -1, 0), new vec3(1, 0, 0), new vec3(0, 0, 1)],
-    [new vec3(0, 0, 1), new vec3(1, 0, 0), new vec3(0, 1, 0)],
-    [new vec3(0, 0, -1), new vec3(-1, 0, 0), new vec3(0, 1, 0)],
-  ]
-  const data: number[] = []
-  const idx: number[] = []
-  for (const [n, u, v] of faces) {
-    const base = b.getVerticesCount() + data.length / 10
-    const center = c.add(new vec3(n.x * h.x, n.y * h.y, n.z * h.z))
-    const ue = new vec3(u.x * h.x, u.y * h.y, u.z * h.z)
-    const ve = new vec3(v.x * h.x, v.y * h.y, v.z * h.z)
-    const col = shade(color, n)
-    const corners = [
-      center.sub(ue).sub(ve), center.add(ue).sub(ve),
-      center.add(ue).add(ve), center.sub(ue).add(ve),
-    ]
-    for (const p of corners) data.push(p.x, p.y, p.z, n.x, n.y, n.z, col.x, col.y, col.z, col.w)
-    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
-  }
-  b.appendVerticesInterleaved(data)
-  b.appendIndices(idx)
-}
-
-// Smooth UV-sphere, squashed in Y (tomatoes are a bit flat). `spots` darkens
-// patches (rotten tomato).
-function addSphere(b: MeshBuilder, c: vec3, r: vec3, color: vec4, spots = false): void {
-  const rings = 14
-  const segs = 20
-  const base = b.getVerticesCount()
-  const data: number[] = []
-  const idx: number[] = []
-  for (let i = 0; i <= rings; i++) {
-    const th = (i / rings) * Math.PI
-    for (let j = 0; j <= segs; j++) {
-      const ph = (j / segs) * Math.PI * 2
-      const n = new vec3(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph))
-      const p = c.add(new vec3(n.x * r.x, n.y * r.y, n.z * r.z))
-      let col = color
-      if (spots) {
-        const s = Math.sin(ph * 3 + 1.3) * Math.sin(th * 4)
-        if (s > 0.55) col = new vec4(color.x * 0.55, color.y * 0.5, color.z * 0.45, 1)
-      }
-      col = shade(col, n)
-      data.push(p.x, p.y, p.z, n.x, n.y, n.z, col.x, col.y, col.z, col.w)
-    }
-  }
-  for (let i = 0; i < rings; i++) {
-    for (let j = 0; j < segs; j++) {
-      const a = base + i * (segs + 1) + j
-      const d = a + segs + 1
-      idx.push(a, a + 1, d, a + 1, d + 1, d)
-    }
-  }
-  b.appendVerticesInterleaved(data)
-  b.appendIndices(idx)
-}
-
-// Flat annulus in the XZ plane (y = 0), visible from above and below.
-function addRing(b: MeshBuilder, radius: number, width: number, color: vec4, segs = 32): void {
-  const base = b.getVerticesCount()
-  const data: number[] = []
-  const idx: number[] = []
-  for (const ny of [1, -1]) {
-    const off = base + data.length / 10
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI * 2
-      for (const r of [radius - width / 2, radius + width / 2]) {
-        data.push(Math.cos(a) * r, 0, Math.sin(a) * r, 0, ny, 0, color.x, color.y, color.z, color.w)
-      }
-    }
-    for (let i = 0; i < segs; i++) {
-      const v = off + i * 2
-      if (ny > 0) idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3)
-      else idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2)
-    }
-  }
-  b.appendVerticesInterleaved(data)
-  b.appendIndices(idx)
-}
-
-function meshObject(parent: SceneObject, name: string, build: (b: MeshBuilder) => void): SceneObject {
-  const so = global.scene.createSceneObject(name)
-  so.setParent(parent)
-  const b = newBuilder()
-  build(b)
-  const rmv = so.createComponent("Component.RenderMeshVisual") as RenderMeshVisual
-  rmv.mesh = b.getMesh()
-  rmv.mainMaterial = PROP_MAT
-  b.updateMesh()
-  return so
-}
-
-function textLine(parent: SceneObject, name: string, size: number, y: number): Text {
+function textLine(parent: SceneObject, name: string, size: number, y: number, align = HorizontalAlignment.Left): Text {
   const so = global.scene.createSceneObject(name)
   so.setParent(parent)
   so.getTransform().setLocalPosition(new vec3(0, y, 0))
   const t = so.createComponent("Component.Text") as Text
   t.text = ""
-  t.depthTest = false     // always readable, even when the hand/tomato is near
+  t.depthTest = false     // always readable, even over the hands and fruit
   t.size = size
   t.weight = 700
   const h = size * (3.0 / 48)
   t.layoutRect = Rect.create(-LABEL_W / 2, LABEL_W / 2, -h / 2, h / 2)
   t.horizontalOverflow = HorizontalOverflow.Overflow
-  t.horizontalAlignment = HorizontalAlignment.Left
+  t.horizontalAlignment = align
   t.verticalAlignment = VerticalAlignment.Center
   t.textFill.mode = TextFillMode.Solid
   t.textFill.color = WHITE   // bright white: ripeness is carried by words, not colour
+  t.setRenderOrder(200)
   return t
-}
-
-interface Tomato {
-  data: TomatoData
-  obj: SceneObject
-  home: vec3
 }
 
 @component
@@ -224,52 +90,56 @@ export class RipenessReader extends BaseScriptComponent {
   static instance: RipenessReader | null = null
 
   private root!: SceneObject
-  private hand!: SceneObject
-  private tomatoes: Tomato[] = []
-  private held: Tomato | null = null
+  private fruits: Fruit[] = []
+  private held: Fruit | null = null
+  private hovered: Fruit | null = null
+  private flights = new Map<Fruit, {from: vec3; fromRot: quat; t: number; toHand: boolean}>()
+
+  private camera: SceneObject | null = null
+  private leftHand!: HoldHand
+  private rightHand!: PinchHand
+  private realRight: any = null   // tracked right hand (Specs / hand sim)
+  private pinchDown = false       // debounced: mouse button / real pinch held
+  private pinchOffFor = 0         // seconds the raw input has read "up"
+
+  private crossWhite!: SceneObject
+  private crossGold!: SceneObject
+  private hudText!: Text
+  private highlight!: SceneObject
+  private viewfinder!: SceneObject
 
   private labelRoot!: SceneObject
   private line1!: Text
   private line2!: Text
-  private camera: SceneObject | null = null
-
-  // label: "hidden" | "scanning" | "result" | "hint"
-  private labelMode: "hidden" | "scanning" | "result" | "hint" = "hidden"
+  private labelMode: LabelMode = "hidden"
   private labelTimer = 0
+
   private clock = 0
   private lastPinchAt = -10
-  private triggerWas = new Map<object, boolean>()
-  private keyboardOk = false
-  private guideLine!: SceneObject      // vertical line from the grip down to the tabletop
-  private guideRing!: SceneObject      // ring on the tabletop under the grip
-  private highlightRing!: SceneObject  // ring around the tomato G would grab
-  private wasMoving = false
-  private seenKeys = new Set<Keys>()
-  private rightHand!: PinchHand        // visible stand-in for the mouse-driven right hand
+  private aimOverride: string | null = null     // test hook: fruit id or "sky"
+  private lastHoverId: string | null = null
 
   onAwake(): void {
     RipenessReader.instance = this
     this.root = this.getSceneObject()
-    this.buildTable()
-    this.buildTomatoes()
-    this.buildHand()
-    this.buildGuides()
-    this.buildLabel()
-    this.rightHand = new PinchHand(this.root)
     this.camera = this.findCamera()
+    buildMarket(this.root)
+    this.buildFruits()
+    this.leftHand = new HoldHand(this.root)
+    this.rightHand = new PinchHand(this.root)
+    this.buildOverlays()
+    this.buildLabel()
+    this.log(`ready fruits=${this.fruits.length} camera=${this.camera ? this.camera.name : "none"}`)
 
-    this.keyboardOk = typeof KeyboardManager !== "undefined" &&
-      typeof KeyboardManager.isKeyPressed === "function"
-    this.log(`ready keyboardManager=${this.keyboardOk}`)
-
-    this.createEvent("KeyPressEvent").bind((e: KeyPressEvent) => this.onKey(e.key))
+    this.createEvent("KeyPressEvent").bind((e: KeyPressEvent) => {
+      if (e.key === Keys.G) this.pressG()
+    })
     this.createEvent("UpdateEvent").bind(() => this.onUpdate())
-
     // IK subscriptions bind at OnStart (IK init order rule).
     this.createEvent("OnStartEvent").bind(() => {
       try {
-        const right = HandInputData.getInstance().getHand("right")
-        right.onPinchDown.add(() => this.pinch("hand"))
+        // Polled in pollInteractors (debounced together with the mouse).
+        this.realRight = HandInputData.getInstance().getHand("right")
       } catch (err) {
         this.log(`right-hand pinch unavailable: ${err}`)
       }
@@ -278,23 +148,24 @@ export class RipenessReader extends BaseScriptComponent {
 
   // ─── Public test hooks ─────────────────────────────────────────────────────
 
-  /** Move the virtual left hand by a world-space delta (cm). */
-  moveHand(dx: number, dy: number, dz: number): void {
-    const t = this.hand.getTransform()
-    t.setWorldPosition(t.getWorldPosition().add(new vec3(dx, dy, dz)))
-    this.followHeld()
-  }
-
-  /** Teleport the virtual left hand (cm, world). */
-  setHandPosition(x: number, y: number, z: number): void {
-    this.hand.getTransform().setWorldPosition(new vec3(x, y, z))
-    this.followHeld()
+  /** Aim the centre ray at a fruit id, at "sky", or null for the real camera. */
+  aimAt(target: string | null): void {
+    this.aimOverride = target
+    this.updateHover()
   }
 
   /** Same as pressing G. */
   pressG(): void {
-    if (this.held) this.release()
-    else this.grab()
+    if (this.held) {
+      this.release()
+      return
+    }
+    this.updateHover()
+    if (!this.hovered) {
+      this.log("G: nothing under the crosshair")
+      return
+    }
+    this.grab(this.hovered)
   }
 
   /** Same as a right-hand pinch. */
@@ -307,157 +178,153 @@ export class RipenessReader extends BaseScriptComponent {
       this.setLabel("hidden")
       return
     }
-    if (this.held) this.setLabel("scanning")
-    else this.setLabel("hint")
+    this.setLabel(this.held ? "scanning" : "hint")
   }
 
   getState(): any {
-    const hp = this.hand.getTransform().getWorldPosition()
-    const gp = this.gripPoint()
     const lp = this.labelRoot.getTransform().getWorldPosition()
+    const cam = this.camera ? this.camera.getTransform() : null
     return {
-      hand: [hp.x, hp.y, hp.z],
-      grip: [gp.x, gp.y, gp.z],
+      held: this.held ? this.held.id : null,
+      hovered: this.hovered ? this.hovered.id : null,
+      highlightVisible: this.highlight.enabled,
+      flying: this.flights.size,
       label: [lp.x, lp.y, lp.z],
-      held: this.held ? this.held.data.id : null,
       labelMode: this.labelMode,
+      ripples: this.rightHand.visibleRipples(),
       labelVisible: this.labelRoot.enabled,
       line1: this.line1.text,
       line2: this.line2.text,
-      tableTopY: TOP_Y,
-      tomatoes: this.tomatoes.map((t) => {
-        const p = t.obj.getTransform().getWorldPosition()
-        return {id: t.data.id, pos: [p.x, p.y, p.z], home: [t.home.x, t.home.y, t.home.z],
-          atHome: p.distance(t.home) < 0.01, visible: t.obj.isEnabledInHierarchy}
+      camPos: cam ? this.v(cam.getWorldPosition()) : null,
+      camRotInv: cam ? cam.getWorldRotation().invert() : null,
+      holdPoint: this.held ? this.v(this.leftHand.holdPoint(FRUIT_SHAPE[this.held.kind].rest)) : null,
+      crateRestY: CRATE_REST_Y,
+      fruits: this.fruits.map((f) => {
+        const p = f.obj.getTransform().getWorldPosition()
+        return {id: f.id, kind: f.kind, ripeness: f.ripeness, pos: this.v(p), home: this.v(f.home),
+          atHome: p.distance(f.home) < 0.01, visible: f.obj.isEnabledInHierarchy}
       }),
     }
   }
 
-  // ─── Input ─────────────────────────────────────────────────────────────────
+  // ─── Ray + highlight ───────────────────────────────────────────────────────
 
-  private onKey(key: Keys): void {
-    if (key === Keys.G) {
-      this.pressG()
-      return
+  private ray(): {o: vec3; d: vec3} | null {
+    if (!this.camera) return null
+    const ct = this.camera.getTransform()
+    const o = ct.getWorldPosition()
+    let d = ct.getWorldRotation().multiplyVec3(new vec3(0, 0, -1))
+    if (this.aimOverride === "sky") d = vec3.up()
+    else if (this.aimOverride) {
+      const f = this.fruits.find((x) => x.id === this.aimOverride)
+      if (f) d = f.obj.getTransform().getWorldPosition().sub(o).normalize()
     }
-    const d = this.keyDir(key)
-    if (!d) return
-    if (!this.seenKeys.has(key)) {
-      this.seenKeys.add(key)
-      this.log(`key received: ${Keys[key] ?? key}`)
-    }
-    // Step per press when the held-key poll can't see this key (no
-    // KeyboardManager, or the key only arrives as an event). OS key-repeat
-    // makes holding it move continuously.
-    if (!this.keyboardOk || !KeyboardManager.isKeyPressed(key)) {
-      this.moveHand(d.x * STEP_FALLBACK, d.y * STEP_FALLBACK, d.z * STEP_FALLBACK)
-    }
+    return {o, d}
   }
 
-  private keyDir(key: Keys): vec3 | null {
-    switch (key) {
-      case Keys.Left: case Keys.J: return new vec3(-1, 0, 0)
-      case Keys.Right: case Keys.L: return new vec3(1, 0, 0)
-      case Keys.Up: case Keys.U: return new vec3(0, 1, 0)
-      case Keys.Down: case Keys.O: return new vec3(0, -1, 0)
-      case Keys.I: return new vec3(0, 0, -1)   // forward = away from the user
-      case Keys.K: return new vec3(0, 0, 1)
-      default: return null
+  /** Nearest ray hit against each fruit's ellipsoid (fruit-local), or null. */
+  private castRay(o: vec3, d: vec3): {f: Fruit; t: number} | null {
+    let best: {f: Fruit; t: number} | null = null
+    for (const f of this.fruits) {
+      if (f === this.held || this.flights.has(f)) continue
+      const tr = f.obj.getTransform()
+      const inv = tr.getWorldRotation().invert()
+      const r = FRUIT_SHAPE[f.kind].hit
+      const lo = inv.multiplyVec3(o.sub(tr.getWorldPosition()))
+      const ld = inv.multiplyVec3(d)
+      const so = new vec3(lo.x / r.x, lo.y / r.y, lo.z / r.z)
+      const sd = new vec3(ld.x / r.x, ld.y / r.y, ld.z / r.z)
+      const a = sd.dot(sd)
+      const b = 2 * so.dot(sd)
+      const c = so.dot(so) - 1
+      const disc = b * b - 4 * a * c
+      if (disc < 0) continue
+      const t = (-b - Math.sqrt(disc)) / (2 * a)
+      if (t > 0 && t < RAY_MAX && (!best || t < best.t)) best = {f, t}
     }
+    return best
   }
 
-  private pollKeys(dt: number): void {
-    if (!this.keyboardOk) return
-    let d = vec3.zero()
-    for (const k of MOVE_KEYS) {
-      if (KeyboardManager.isKeyPressed(k)) d = d.add(this.keyDir(k)!)
+  private updateHover(): void {
+    const r = this.ray()
+    const hit = r && !this.held ? this.castRay(r.o, r.d) : null
+    this.hovered = hit ? hit.f : null
+    const id = this.hovered ? this.hovered.id : null
+    if (id !== this.lastHoverId) {
+      this.lastHoverId = id
+      if (id) this.log(`hover ${id}`)
     }
-    const moving = d.length > 0
-    if (moving) {
-      const s = HAND_SPEED * dt
-      this.moveHand(d.x * s, d.y * s, d.z * s)
-    } else if (this.wasMoving) {
-      const n = this.nearest()
-      this.log(`hand stopped: nearest=${n.t.data.id} ${n.d.toFixed(1)} cm sideways, ${n.v.toFixed(1)} cm above${n.ok ? " (G will grab)" : ""}`)
-    }
-    this.wasMoving = moving
-  }
 
-  // Free pinch from any right-hand or mouse interactor (Interactive Preview
-  // click). Rising edge of the trigger only. No interactables exist in this
-  // scene, so nothing can swallow the pinch.
-  private pollInteractors(): void {
-    let list: any[] = []
-    try {
-      list = InteractionManager.getInstance().getInteractorsByType(
-        InteractorInputType.RightHand | InteractorInputType.Mouse) as any[]
-    } catch (e) {
-      return
+    this.crossGold.enabled = !!hit
+    this.crossWhite.enabled = !hit
+    this.highlight.enabled = !!hit
+    if (hit && this.camera) {
+      const p = hit.f.obj.getTransform().getWorldPosition()
+      const ht = this.highlight.getTransform()
+      ht.setWorldPosition(p)
+      ht.setWorldRotation(this.camera.getTransform().getWorldRotation())
+      const hr = FRUIT_SHAPE[hit.f.kind].hit
+      const s = Math.max(hr.x, hr.z) * 1.05 * (1 + 0.05 * Math.sin(this.clock * 6))
+      ht.setLocalScale(new vec3(s, s, s))
     }
-    for (const it of list) {
-      const on = it.currentTrigger !== undefined && it.currentTrigger !== InteractorTriggerType.None
-      const was = this.triggerWas.get(it) ?? false
-      if (on && !was) this.pinch("interactor")
-      this.triggerWas.set(it, on)
-    }
+
+    if (this.held) this.hudText.text = "Pinch to scan  ·  G to put back"
+    else if (this.hovered) this.hudText.text = `${FRUIT_NAME[this.hovered.kind]}  ·  G to grab`
+    else this.hudText.text = ""
   }
 
   // ─── Grab / release ────────────────────────────────────────────────────────
 
-  private gripPoint(): vec3 {
-    const t = this.hand.getTransform()
-    return t.getWorldPosition().add(t.getWorldRotation().multiplyVec3(GRIP_OFFSET))
-  }
-
-  /** Nearest tomato to the grip by sideways distance; d = sideways cm, v = vertical cm. */
-  private nearest(): {t: Tomato; d: number; v: number; ok: boolean} {
-    const g = this.gripPoint()
-    let best = this.tomatoes[0]
-    let bestD = Number.MAX_VALUE
-    let bestV = 0
-    for (const t of this.tomatoes) {
-      const p = t.obj.getTransform().getWorldPosition()
-      const d = new vec2(p.x - g.x, p.z - g.z).length
-      if (d < bestD) {
-        best = t
-        bestD = d
-        bestV = g.y - p.y
-      }
-    }
-    return {t: best, d: bestD, v: bestV, ok: bestD <= GRAB_RADIUS && Math.abs(bestV) <= GRAB_REACH_V}
-  }
-
-  private grab(): void {
-    const n = this.nearest()
-    const best = n.t
-    const bestD = n.d
-    if (!n.ok) {
-      const g = this.gripPoint()
-      this.log(`grab none: nearest=${best.data.id} is ${bestD.toFixed(1)} cm sideways (needs <= ${GRAB_RADIUS}), ${n.v.toFixed(1)} cm above (needs <= ${GRAB_REACH_V}) grip=(${g.x.toFixed(0)}, ${g.y.toFixed(0)}, ${g.z.toFixed(0)})`)
-      return
-    }
-    this.held = best
-    this.followHeld()
-    this.log(`grab ${best.data.id} dist=${bestD.toFixed(1)}`)
+  private grab(f: Fruit): void {
+    this.held = f
+    this.hovered = null
+    const tr = f.obj.getTransform()
+    this.flights.set(f, {from: tr.getWorldPosition(), fromRot: tr.getWorldRotation(), t: 0, toHand: true})
+    this.log(`grab ${f.id}`)
+    this.updateHover()
   }
 
   private release(): void {
     if (!this.held) return
-    const t = this.held
+    const f = this.held
     this.held = null
-    t.obj.getTransform().setWorldPosition(t.home)
+    const tr = f.obj.getTransform()
+    this.flights.set(f, {from: tr.getWorldPosition(), fromRot: tr.getWorldRotation(), t: 0, toHand: false})
     if (this.labelMode !== "hidden") this.setLabel("hidden")
-    this.log(`release ${t.data.id} -> home`)
+    this.log(`release ${f.id} -> crate`)
   }
 
-  private followHeld(): void {
-    if (this.held) this.held.obj.getTransform().setWorldPosition(this.gripPoint())
-    if (this.labelMode !== "hidden") this.placeLabel()   // label moves with the tomato in the same frame
+  private handTarget(f: Fruit): {p: vec3; r: quat} {
+    return {p: this.leftHand.holdPoint(FRUIT_SHAPE[f.kind].rest), r: this.leftHand.rotation().multiply(f.holdRot)}
+  }
+
+  private updateFruits(dt: number): void {
+    for (const [f, fl] of Array.from(this.flights.entries())) {
+      fl.t = Math.min(1, fl.t + dt / FLY_SECONDS)
+      const k = fl.t * fl.t * (3 - 2 * fl.t)
+      const target = fl.toHand ? this.handTarget(f) : {p: f.home, r: f.homeRot}
+      // Small arc so the fruit visibly travels.
+      const lift = Math.sin(Math.PI * fl.t) * 6
+      const tr = f.obj.getTransform()
+      tr.setWorldPosition(vec3.lerp(fl.from, target.p, k).add(new vec3(0, lift, 0)))
+      tr.setWorldRotation(quat.slerp(fl.fromRot, target.r, k))
+      if (fl.t >= 1) {
+        tr.setWorldPosition(target.p)
+        tr.setWorldRotation(target.r)
+        this.flights.delete(f)
+      }
+    }
+    if (this.held && !this.flights.has(this.held)) {
+      const t = this.handTarget(this.held)
+      const tr = this.held.obj.getTransform()
+      tr.setWorldPosition(t.p)
+      tr.setWorldRotation(t.r)
+    }
   }
 
   // ─── Label ─────────────────────────────────────────────────────────────────
 
-  private setLabel(mode: "hidden" | "scanning" | "result" | "hint"): void {
+  private setLabel(mode: LabelMode): void {
     this.labelMode = mode
     this.labelTimer = 0
     if (mode === "hidden") {
@@ -467,10 +334,10 @@ export class RipenessReader extends BaseScriptComponent {
       this.line1.text = "Scanning…"
       this.line2.text = ""
     } else if (mode === "result" && this.held) {
-      this.line1.text = "Tomato"
-      this.line2.text = this.held.data.result
+      this.line1.text = FRUIT_NAME[this.held.kind]
+      this.line2.text = RESULT_TEXT[this.held.ripeness]
     } else if (mode === "hint") {
-      this.line1.text = "Hold a tomato to scan"
+      this.line1.text = "Hold a fruit to scan"
       this.line2.text = ""
     }
     this.labelRoot.enabled = mode !== "hidden"
@@ -479,20 +346,29 @@ export class RipenessReader extends BaseScriptComponent {
   }
 
   private placeLabel(): void {
+    if (!this.camera) return
+    const cr = this.camera.getTransform().getWorldRotation()
     const anchor = this.held
       ? this.held.obj.getTransform().getWorldPosition()
-      : this.gripPoint()
-    const pos = anchor.add(LABEL_OFFSET)
+      : this.leftHand.holdPoint(4)
+    const pos = anchor.add(cr.multiplyVec3(new vec3(LABEL_RIGHT, 0, LABEL_NEARER)))
     const t = this.labelRoot.getTransform()
     t.setWorldPosition(pos)
-    if (this.camera) {
-      const toCam = this.camera.getTransform().getWorldPosition().sub(pos)
-      if (toCam.length > 0.001) {
-        // Face the user (text front is +Z); keep it upright.
-        const flat = new vec3(toCam.x, 0, toCam.z)
-        if (flat.length > 0.001) t.setWorldRotation(quat.lookAt(flat.normalize(), vec3.up()))
-      }
-    }
+    t.setWorldRotation(cr)   // face the user, upright with the view
+  }
+
+  private updateViewfinder(): void {
+    const show = !!this.held && this.camera !== null
+    this.viewfinder.enabled = show
+    if (!show) return
+    const f = this.held!
+    const vt = this.viewfinder.getTransform()
+    vt.setWorldPosition(f.obj.getTransform().getWorldPosition())
+    vt.setWorldRotation(this.camera!.getTransform().getWorldRotation())
+    const hr = FRUIT_SHAPE[f.kind].hit
+    const pulse = this.labelMode === "scanning" ? 1 + 0.08 * Math.sin(this.labelTimer * 18) : 1
+    const s = Math.max(hr.x, hr.y) * 1.15 * pulse
+    vt.setLocalScale(new vec3(s, s, s))
   }
 
   // ─── Frame ─────────────────────────────────────────────────────────────────
@@ -502,135 +378,129 @@ export class RipenessReader extends BaseScriptComponent {
     const before = this.clock
     this.clock += dt
     if (before < 1 && this.clock >= 1 && this.camera) {
-      const c = this.camera.getTransform()
-      this.log(`camera pos=${c.getWorldPosition()} fwd=${c.forward}`)
+      this.log(`camera pos=${this.camera.getTransform().getWorldPosition()}`)
     }
-    this.pollKeys(dt)
-    this.pollInteractors()
-    this.updateGuides()
+    this.pollInteractors(dt)
+    this.rightHand.setActive(this.pinchDown || this.labelMode === "scanning")
+    this.leftHand.update(dt, this.camera)
     this.rightHand.update(dt, this.camera)
+    this.updateFruits(dt)
+    this.updateHover()
+    this.updateViewfinder()
 
     if (this.labelMode !== "hidden") {
       this.labelTimer += dt
       if (this.labelMode === "scanning" && this.labelTimer >= SCAN_SECONDS) {
-        if (this.held) this.setLabel("result")
-        else this.setLabel("hidden")
+        this.setLabel(this.held ? "result" : "hidden")
       } else if (this.labelMode === "hint" && this.labelTimer >= HINT_SECONDS) {
         this.setLabel("hidden")
       }
-      this.placeLabel()   // follows the tomato while held
+      this.placeLabel()
     }
+  }
+
+  // Pinch from the tracked right hand or any right-hand / mouse interactor
+  // (Interactive Preview click). The raw input can flicker for a frame while
+  // held, so "up" only counts after PINCH_RELEASE_HOLD seconds — this keeps the
+  // fingers from jittering and stops one press firing several pinches. The
+  // pinch action fires once on the debounced press; the fingers stay closed
+  // until the debounced release.
+  private pollInteractors(dt: number): void {
+    let raw = false
+    try {
+      raw = !!this.realRight && this.realRight.isTracked() && this.realRight.isPinching()
+    } catch (e) {
+      raw = false
+    }
+    try {
+      const list = InteractionManager.getInstance().getInteractorsByType(
+        InteractorInputType.RightHand | InteractorInputType.Mouse) as any[]
+      for (const it of list) {
+        if (it.currentTrigger !== undefined && it.currentTrigger !== InteractorTriggerType.None) raw = true
+      }
+    } catch (e) {
+      // no interactors yet
+    }
+    if (raw) {
+      this.pinchOffFor = 0
+      if (!this.pinchDown) {
+        this.pinchDown = true
+        this.pinch("interactor")
+      }
+    } else if (this.pinchDown) {
+      this.pinchOffFor += dt
+      if (this.pinchOffFor >= PINCH_RELEASE_HOLD) this.pinchDown = false
+    }
+    this.rightHand.setHeld(this.pinchDown)
   }
 
   // ─── Builders ──────────────────────────────────────────────────────────────
 
-  private buildTable(): void {
-    const table = global.scene.createSceneObject("Table (stand-in)")
-    table.setParent(this.root)
-    table.getTransform().setWorldPosition(new vec3(0, 0, -TABLE_DIST))
-    const wood = new vec4(0.82, 0.62, 0.40, 1)
-    const leg = new vec4(0.62, 0.45, 0.28, 1)
-    meshObject(table, "TableMesh", (b) => {
-      addBox(b, new vec3(0, TOP_Y - TABLE_TOP_T / 2, 0), new vec3(TABLE_W, TABLE_TOP_T, TABLE_D), wood)
-      const legH = TABLE_H - TABLE_TOP_T
-      const lx = TABLE_W / 2 - 4
-      const lz = TABLE_D / 2 - 4
-      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-        addBox(b, new vec3(sx * lx, FLOOR_Y + legH / 2, sz * lz), new vec3(4, legH, 4), leg)
-      }
-    })
-    // Keep the stand-in obvious: a caption on the table's front edge.
-    const cap = global.scene.createSceneObject("StandInCaption")
-    cap.setParent(table)
-    cap.getTransform().setLocalPosition(new vec3(0, TOP_Y + 1.5, TABLE_D / 2 - 6))
-    cap.getTransform().setLocalRotation(quat.fromEulerAngles(-Math.PI / 2 * 0.6, 0, 0))
-    const t = cap.createComponent("Component.Text") as Text
-    t.text = "Preview stand-in: simulated tomatoes"
-    t.size = 24
-    t.depthTest = true
-    t.horizontalAlignment = HorizontalAlignment.Center
-    t.textFill.mode = TextFillMode.Solid
-    t.textFill.color = new vec4(0.85, 0.85, 0.85, 1)
-  }
-
-  private buildTomatoes(): void {
-    TOMATOES.forEach((d, i) => {
-      const home = new vec3((i - 1) * TOMATO_GAP, TOP_Y + TOMATO_R * 0.85, -TABLE_DIST)
-      const so = meshObject(this.root, `Tomato_${d.id}`, (b) => {
-        addSphere(b, vec3.zero(), new vec3(TOMATO_R, TOMATO_R * 0.85, TOMATO_R), d.color, d.ripeness === "rotten")
-        // Calyx + stem on top.
-        const stemCol = d.ripeness === "rotten" ? new vec4(0.35, 0.30, 0.12, 1) : new vec4(0.20, 0.55, 0.15, 1)
-        addBox(b, new vec3(0, TOMATO_R * 0.85, 0), new vec3(2.4, 0.4, 0.6), stemCol)
-        addBox(b, new vec3(0, TOMATO_R * 0.85, 0), new vec3(0.6, 0.4, 2.4), stemCol)
-        addBox(b, new vec3(0, TOMATO_R * 0.85 + 0.6, 0), new vec3(0.35, 1.2, 0.35), stemCol)
+  private buildFruits(): void {
+    CRATES.forEach((crate, ci) => {
+      crate.order.forEach((rip, si) => {
+        const id = `${crate.kind}_${rip}`
+        const obj = buildFruit(this.root, id, crate.kind, rip)
+        const home = new vec3(CRATE_X[ci] + FRUIT_SLOTS_X[si], CRATE_REST_Y + FRUIT_SHAPE[crate.kind].rest, CRATE_Z + (si - 1) * 2)
+        // A little turn each so the crates don't look stamped.
+        const homeRot = quat.angleAxis((si - 1) * 0.25 + ci * 0.4, vec3.up())
+        obj.getTransform().setWorldPosition(home)
+        obj.getTransform().setWorldRotation(homeRot)
+        // In the hand, long fruit point away from the user (along the fingers) so they don't block the view.
+        const holdRot = quat.quatIdentity()
+        this.fruits.push({id, kind: crate.kind, ripeness: rip, obj, home, homeRot, holdRot})
       })
-      so.getTransform().setWorldPosition(home)
-      this.tomatoes.push({data: d, obj: so, home})
     })
   }
 
-  // A simple left hand: vertical palm facing +X (toward the tomato), four
-  // fingers up and slightly curled, thumb toward the user.
-  private buildHand(): void {
-    const skin = new vec4(0.96, 0.80, 0.66, 1)
-    this.hand = meshObject(this.root, "LeftHand (keyboard)", (b) => {
-      addBox(b, new vec3(0, 0, 0), new vec3(2.2, 9, 8.5), skin)               // palm
-      const fz = [-3.2, -1.1, 1.0, 3.0]
-      const fl = [7.0, 8.0, 7.6, 6.0]
-      fz.forEach((z, i) => {
-        addBox(b, new vec3(0.6, 4.5 + fl[i] / 2, z), new vec3(1.8, fl[i], 1.8), skin)
-        addBox(b, new vec3(2.0, 4.5 + fl[i] - 0.6, z), new vec3(1.6, 1.4, 1.7), skin) // curled tip
-      })
-      addBox(b, new vec3(1.4, -1.0, 5.2), new vec3(1.8, 2.0, 5.0), skin)      // thumb
-      addBox(b, new vec3(0, -6.5, 0), new vec3(3.2, 4.0, 6.0), new vec4(0.55, 0.65, 0.85, 1)) // sleeve
-    })
-    this.hand.getTransform().setWorldPosition(HAND_START)
-    this.hand.getTransform().setWorldRotation(quat.fromEulerAngles(0, HAND_YAW, 0))
-  }
-
-  // Depth cues for the keyboard hand (preview stand-in): a line dropping from
-  // the grip to the tabletop with a ring where it lands, and a ring around the
-  // tomato that G would grab. White/light so they show on an additive display.
-  private buildGuides(): void {
-    const light = new vec4(0.9, 0.95, 1, 1)
-    this.guideLine = meshObject(this.root, "HandGuideLine", (b) => {
-      addBox(b, new vec3(0, -0.5, 0), new vec3(0.25, 1, 0.25), light)   // unit height, top at y=0
-    })
-    this.guideRing = meshObject(this.root, "HandGuideRing", (b) => addRing(b, 2.2, 0.35, light))
-    this.highlightRing = meshObject(this.root, "GrabHighlight", (b) => addRing(b, TOMATO_R + 1.6, 0.6, new vec4(1, 1, 1, 1)))
-    this.guideLine.enabled = false
-    this.guideRing.enabled = false
-    this.highlightRing.enabled = false
-  }
-
-  private updateGuides(): void {
-    const g = this.gripPoint()
-    const overTable = Math.abs(g.x) <= TABLE_W / 2 && Math.abs(g.z + TABLE_DIST) <= TABLE_D / 2 && g.y > TOP_Y
-    const showDrop = overTable && !this.held
-    this.guideLine.enabled = showDrop
-    this.guideRing.enabled = showDrop
-    if (showDrop) {
-      const h = g.y - TOP_Y
-      const lt = this.guideLine.getTransform()
-      lt.setWorldPosition(g)
-      lt.setLocalScale(new vec3(1, Math.max(h, 0.01), 1))
-      this.guideRing.getTransform().setWorldPosition(new vec3(g.x, TOP_Y + 0.15, g.z))
+  private buildOverlays(): void {
+    const over = overlayMaterial()
+    const cam = this.camera ?? this.root
+    // "+" crosshair, fixed in the middle of the view.
+    const cross = (name: string, c: vec4): SceneObject => {
+      const so = meshObject(cam, name, (b) => {
+        const L = 1.3
+        const T = 0.22
+        const g = 0.45
+        addFlatRect(b, -(g + L / 2), 0, L, T, c)
+        addFlatRect(b, g + L / 2, 0, L, T, c)
+        addFlatRect(b, 0, -(g + L / 2), T, L, c)
+        addFlatRect(b, 0, g + L / 2, T, L, c)
+        addFlatRing(b, 0.14, 0.14, c, 12)
+      }, over)
+      so.getTransform().setLocalPosition(new vec3(0, 0, -CROSS_DIST))
+      ;(so.getComponent("Component.RenderMeshVisual") as RenderMeshVisual).setRenderOrder(210)
+      return so
     }
-    const n = this.nearest()
-    const inRange = !this.held && n.ok
-    this.highlightRing.enabled = inRange
-    if (inRange) this.highlightRing.getTransform().setWorldPosition(n.t.obj.getTransform().getWorldPosition())
+    this.crossWhite = cross("Crosshair", WHITE)
+    this.crossGold = cross("CrosshairOnFruit", GOLD)
+    this.crossGold.enabled = false
+
+    const hud = global.scene.createSceneObject("CrosshairHint")
+    hud.setParent(cam)
+    hud.getTransform().setLocalPosition(new vec3(0, 3.2, -CROSS_DIST))
+    this.hudText = textLine(hud, "HintText", 20, 0, HorizontalAlignment.Center)
+
+    this.highlight = meshObject(this.root, "FruitHighlight", (b) => {
+      addFlatRing(b, 1, 0.07, GOLD, 48)
+      addFlatRing(b, 1.12, 0.025, rgb(1, 0.95, 0.75), 48)
+    }, over)
+    ;(this.highlight.getComponent("Component.RenderMeshVisual") as RenderMeshVisual).setRenderOrder(205)
+    this.highlight.enabled = false
+    this.viewfinder = meshObject(this.root, "ScanViewfinder", (b) => addCorners(b, 0.32, 0.05, WHITE), over)
+    ;(this.viewfinder.getComponent("Component.RenderMeshVisual") as RenderMeshVisual).setRenderOrder(205)
+    this.viewfinder.enabled = false
   }
 
   private buildLabel(): void {
     this.labelRoot = global.scene.createSceneObject("ResultLabel")
     this.labelRoot.setParent(this.root)
-    // Left-aligned text block whose left edge sits at the label anchor.
+
     const block = global.scene.createSceneObject("Block")
     block.setParent(this.labelRoot)
-    block.getTransform().setLocalPosition(new vec3(LABEL_W / 2, 0, 0))
-    this.line1 = textLine(block, "Line1", TITLE_SIZE, 1.6)
-    this.line2 = textLine(block, "Line2", BODY_SIZE, -1.6)
+    // Text block centred on the label anchor (12 cm right of the fruit).
+    this.line1 = textLine(block, "Line1", TITLE_SIZE, 1.1, HorizontalAlignment.Center)
+    this.line2 = textLine(block, "Line2", BODY_SIZE, -0.9, HorizontalAlignment.Center)
     this.labelRoot.enabled = false
   }
 
@@ -648,6 +518,10 @@ export class RipenessReader extends BaseScriptComponent {
       if (r) return r
     }
     return null
+  }
+
+  private v(p: vec3): number[] {
+    return [p.x, p.y, p.z]
   }
 
   private log(msg: string): void {
