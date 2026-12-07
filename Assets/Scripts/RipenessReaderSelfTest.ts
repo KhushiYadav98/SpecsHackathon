@@ -66,6 +66,7 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
         this.check(`in-left-hand-${id}`, s.flying === 0 && this.dist(f.pos, s.holdPoint) < 0.5 && !f.atHome,
           `d=${this.dist(f.pos, s.holdPoint).toFixed(2)}`)
         this.check(`left-hand-grab-pose-${id}`, s.leftPose === 1, `pose=${s.leftPose}`)
+        this.check(`crosshair-hidden-while-holding-${id}`, !s.crosshairVisible, `visible=${s.crosshairVisible}`)
         this.rr().pinch("selftest")
         const s2 = this.rr().getState()
         this.check(`scanning-${id}`, s2.labelMode === "scanning" && s2.line1 === "Scanning…" && s2.labelVisible, `line1="${s2.line1}"`)
@@ -99,6 +100,8 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
         this.check(`back-in-crate-${id}`, f.atHome, `pos=${f.pos.map((v: number) => v.toFixed(1))}`)
         const lp = this.rr().getState().leftPose
         this.check(`left-hand-rest-pose-after-${id}`, lp === 0, `pose=${lp}`)
+        const cv = this.rr().getState().crosshairVisible
+        this.check(`crosshair-back-after-${id}`, cv, `visible=${cv}`)
         const rp = this.rr().getState().ripples
         this.check(`ripples-gone-after-${id}`, rp === 0, `ripples=${rp}`)
       }},

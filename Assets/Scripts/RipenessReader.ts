@@ -245,6 +245,7 @@ export class RipenessReader extends BaseScriptComponent {
       cardVisible: this.card.enabled && this.labelRoot.enabled,
       cardImage: this.cardShown,
       leftPose: this.leftHand.pose(),
+      crosshairVisible: this.crossWhite.enabled || this.crossGold.enabled,
       visionOpen: this.visionMenu ? this.visionMenu.isOpen() : false,
       visionMode: this.visionMenu ? this.visionMenu.currentMode() : ("normal" as VisionMode),
       visionFilter: this.visionMenu ? this.visionMenu.filterActive() : false,
@@ -308,8 +309,9 @@ export class RipenessReader extends BaseScriptComponent {
       if (id) this.log(`hover ${id}`)
     }
 
+    // The "+" crosshair is only for picking a fruit: hidden while one is held.
     this.crossGold.enabled = !!hit
-    this.crossWhite.enabled = !hit
+    this.crossWhite.enabled = !hit && !this.held
     this.highlight.enabled = !!hit
     if (hit && this.camera) {
       const p = hit.f.obj.getTransform().getWorldPosition()
