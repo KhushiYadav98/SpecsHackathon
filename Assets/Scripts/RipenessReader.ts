@@ -265,7 +265,8 @@ export class RipenessReader extends BaseScriptComponent {
       const ht = this.highlight.getTransform()
       ht.setWorldPosition(p)
       ht.setWorldRotation(this.camera.getTransform().getWorldRotation())
-      const hr = FRUIT_SHAPE[hit.f.kind].hit
+      // Same ring size for every fruit (the apple's), gently pulsing.
+      const hr = FRUIT_SHAPE.apple.hit
       const s = Math.max(hr.x, hr.z) * 1.05 * (1 + 0.05 * Math.sin(this.clock * 6))
       ht.setLocalScale(new vec3(s, s, s))
     }

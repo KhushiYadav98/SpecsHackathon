@@ -3,7 +3,7 @@
 //
 // World: camera / eyes at the origin, facing -Z, floor 150 cm below. Units cm.
 
-import {addBox, addCapsule, addEllipsoid, addFrustum, addQuad, meshObject, mix, noise3, rgb} from "./MeshKit"
+import {addBox, addCapsule, addEllipsoid, addFrustum, addGlowDisc, addQuad, glowMaterial, meshObject, mix, noise3, rgb, setBakedLights} from "./MeshKit"
 
 export const FLOOR_Y = -150
 export const STALL_Z = -125                  // counter centre
@@ -40,9 +40,28 @@ function awningY(z: number): number {
   return AWN_FRONT.y + (AWN_BACK.y - AWN_FRONT.y) * k
 }
 
+// Lights: the stall's hanging lamp and a string of bulbs under the valance.
+const LAMP_Z = STALL_Z - 4
+const LAMP_SHADE_Y = 40
+const LAMP_BULB = new vec3(0, LAMP_SHADE_Y + 0.5, LAMP_Z)
+const STRING_N = 8
+const STRING_Y = AWN_FRONT.y - 13 - 9                        // below the scallops
+const STRING_Z = AWN_FRONT.z + 1.5
+const STRING_BULBS: vec3[] = Array.from({length: STRING_N}, (_, i) => {
+  const w = (AWN_HALF_W * 2) / STRING_N
+  const x = -AWN_HALF_W + w * (i + 0.5)
+  return new vec3(x, STRING_Y - 2.5 * Math.sin(Math.PI * (i + 0.5) / STRING_N), STRING_Z)
+})
+
 export function buildMarket(parent: SceneObject): SceneObject {
   const root = global.scene.createSceneObject("Market (preview stand-in)")
   root.setParent(parent)
+  // Warm light from the stall lamp and the string lights, baked into every
+  // scenery mesh built below (the material is unlit).
+  setBakedLights([
+    {pos: LAMP_BULB, color: new vec3(1.0, 0.78, 0.48), range: 90, intensity: 1.6},
+    ...STRING_BULBS.map((p) => ({pos: p, color: new vec3(1.0, 0.85, 0.55), range: 22, intensity: 0.35})),
+  ])
   buildGround(root)
   buildBackdrop(root)
   buildBackgroundStalls(root)
@@ -53,6 +72,8 @@ export function buildMarket(parent: SceneObject): SceneObject {
   buildLamp(root)
   buildVines(root)
   buildSigns(root)
+  setBakedLights([])
+  buildLightGlow(root)
   return root
 }
 
@@ -253,13 +274,72 @@ function buildCrates(root: SceneObject): void {
 // ─── Hanging lamp ───────────────────────────────────────────────────────────
 function buildLamp(root: SceneObject): void {
   meshObject(root, "Lamp", (b) => {
-    const z = STALL_Z - 4
+    const z = LAMP_Z
     const topY = awningY(z)
-    const shadeY = 40
+    const shadeY = LAMP_SHADE_Y
     addBox(b, new vec3(0, (topY + shadeY + 9) / 2, z), new vec3(0.6, topY - shadeY - 9, 0.6), rgb(0.12, 0.10, 0.08))
-    addFrustum(b, new vec3(0, shadeY, z), 11, 2.5, 9, rgb(0.42, 0.30, 0.16), rgb(0.95, 0.80, 0.50))
-    addEllipsoid(b, new vec3(0, shadeY + 0.5, z), new vec3(3, 3, 3), rgb(1, 0.93, 0.70), {rings: 8, segs: 12, ambient: 1})
+    addFrustum(b, new vec3(0, shadeY, z), 11, 2.5, 9, rgb(0.42, 0.30, 0.16), rgb(1.0, 0.88, 0.60))
+    addEllipsoid(b, LAMP_BULB, new vec3(3, 3, 3), rgb(1, 0.97, 0.85), {rings: 8, segs: 12, ambient: 1})
   })
+  // String lights: a sagging wire with small warm bulbs.
+  meshObject(root, "StringLights", (b) => {
+    const wire = rgb(0.10, 0.09, 0.08)
+    const ends = [new vec3(-AWN_HALF_W, STRING_Y + 4, STRING_Z), ...STRING_BULBS.map((p) => p.add(new vec3(0, 1.6, 0))),
+      new vec3(AWN_HALF_W, STRING_Y + 4, STRING_Z)]
+    for (let i = 0; i + 1 < ends.length; i++) addCapsule(b, ends[i], ends[i + 1], 0.18, wire, 4, 6)
+    for (const p of STRING_BULBS) {
+      addCapsule(b, p.add(new vec3(0, 1.6, 0)), p.add(new vec3(0, 0.9, 0)), 0.45, wire, 4, 6)
+      addEllipsoid(b, p, new vec3(1.1, 1.4, 1.1), rgb(1, 0.92, 0.70), {rings: 6, segs: 10, ambient: 1})
+    }
+  })
+}
+
+// Soft light cone hanging down from `top`: colour at the top ring, black
+// (= invisible with additive blending) at the bottom, so it has no hard edge.
+function addBeam(b: MeshBuilder, top: vec3, rTop: number, rBottom: number, h: number, color: vec4, S = 32): void {
+  const base = b.getVerticesCount()
+  const data: number[] = []
+  const idx: number[] = []
+  const rows = [0, 0.3, 0.65, 1]
+  const fall = [1, 0.55, 0.2, 0]
+  for (let k = 0; k < rows.length; k++) {
+    const t = rows[k]
+    const r = rTop + (rBottom - rTop) * t
+    const f = fall[k]
+    for (let j = 0; j <= S; j++) {
+      const ph = (j / S) * Math.PI * 2
+      data.push(top.x + Math.cos(ph) * r, top.y - h * t, top.z + Math.sin(ph) * r, Math.cos(ph), 0, Math.sin(ph),
+        color.x * f, color.y * f, color.z * f, 1)
+    }
+  }
+  for (let k = 0; k < rows.length - 1; k++) {
+    for (let j = 0; j < S; j++) {
+      const a = base + k * (S + 1) + j
+      const d = a + S + 1
+      idx.push(a, d, a + 1, a + 1, d, d + 1)
+      idx.push(a, a + 1, d, a + 1, d + 1, d)
+    }
+  }
+  b.appendVerticesInterleaved(data)
+  b.appendIndices(idx)
+}
+
+// Additive glow: halo round the bulbs, a faint beam under the lamp shade and
+// warm light pools on the counter top and the paving in front of the stall.
+function buildLightGlow(root: SceneObject): void {
+  const glow = glowMaterial()
+  const halo = (b: MeshBuilder, c: vec3, r: number, k: number): void => {
+    addEllipsoid(b, c, new vec3(r, r, r), rgb(0.42 * k, 0.30 * k, 0.13 * k), {rings: 10, segs: 16, ambient: 1})
+    addEllipsoid(b, c, new vec3(r * 1.9, r * 1.9, r * 1.9), rgb(0.16 * k, 0.11 * k, 0.05 * k), {rings: 10, segs: 16, ambient: 1})
+  }
+  meshObject(root, "LampGlow", (b) => {
+    halo(b, LAMP_BULB.add(new vec3(0, -1.5, 0)), 5, 1)
+    for (const p of STRING_BULBS) halo(b, p, 2.2, 0.7)
+    // Beam: narrow and bright at the shade, fading to nothing toward the counter.
+    addBeam(b, new vec3(0, LAMP_SHADE_Y, LAMP_Z), 10, 60, LAMP_SHADE_Y - COUNTER_TOP_Y - 4, rgb(0.07, 0.054, 0.028))
+    addGlowDisc(b, new vec3(0, COUNTER_TOP_Y + 0.4, LAMP_Z + 6), 95, rgb(0.30, 0.22, 0.10))
+    addGlowDisc(b, new vec3(0, FLOOR_Y + 0.4, STALL_Z + 55), 110, rgb(0.13, 0.10, 0.05))
+  }, glow)
 }
 
 // ─── Ivy on the front-left post ─────────────────────────────────────────────

@@ -37,12 +37,78 @@ export function newBuilder(): MeshBuilder {
   return b
 }
 
+// ─── Baked point lights ─────────────────────────────────────────────────────
+// The material is unlit, so Lens Studio light components would have no effect.
+// Instead, while lights are set, meshObject() adds each light's warm
+// contribution to the vertex colours (positions in the parent's space — use
+// only for static scenery built at the origin).
+
+export interface BakedLight {
+  pos: vec3
+  color: vec3       // light colour (0..1)
+  range: number     // cm at which the light falls to half strength
+  intensity: number
+}
+
+let bakedLights: BakedLight[] = []
+
+export function setBakedLights(lights: BakedLight[]): void {
+  bakedLights = lights
+}
+
+function applyLights(data: number[]): void {
+  for (let i = 0; i + 9 < data.length; i += 10) {
+    let r = 0
+    let g = 0
+    let bl = 0
+    for (const L of bakedLights) {
+      const dx = L.pos.x - data[i]
+      const dy = L.pos.y - data[i + 1]
+      const dz = L.pos.z - data[i + 2]
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1
+      const ndl = (data[i + 3] * dx + data[i + 4] * dy + data[i + 5] * dz) / dist
+      const facing = Math.max(0, ndl * 0.8 + 0.2)      // a little wrap-around
+      const att = 1 / (1 + (dist / L.range) * (dist / L.range))
+      const k = L.intensity * att * facing
+      r += L.color.x * k
+      g += L.color.y * k
+      bl += L.color.z * k
+    }
+    data[i + 6] = Math.min(1, data[i + 6] * (1 + r))
+    data[i + 7] = Math.min(1, data[i + 7] * (1 + g))
+    data[i + 8] = Math.min(1, data[i + 8] * (1 + bl))
+  }
+}
+
+// Collects what the add* helpers write so lights can be baked before upload.
+class MeshRecorder {
+  readonly data: number[] = []
+  readonly idx: number[] = []
+  getVerticesCount(): number {
+    return this.data.length / 10
+  }
+  appendVerticesInterleaved(v: number[]): void {
+    for (const x of v) this.data.push(x)
+  }
+  appendIndices(v: number[]): void {
+    for (const x of v) this.idx.push(x)
+  }
+}
+
 export function meshObject(parent: SceneObject, name: string, build: (b: MeshBuilder) => void,
   material: Material = PROP_MAT): SceneObject {
   const so = global.scene.createSceneObject(name)
   so.setParent(parent)
   const b = newBuilder()
-  build(b)
+  if (bakedLights.length > 0 && material === PROP_MAT) {
+    const rec = new MeshRecorder()
+    build(rec as unknown as MeshBuilder)
+    applyLights(rec.data)
+    b.appendVerticesInterleaved(rec.data)
+    b.appendIndices(rec.idx)
+  } else {
+    build(b)
+  }
   const rmv = so.createComponent("Component.RenderMeshVisual") as RenderMeshVisual
   rmv.mesh = b.getMesh()
   rmv.mainMaterial = material
@@ -280,6 +346,41 @@ export function addCorners(b: MeshBuilder, arm: number, thick: number, color: ve
 }
 
 /** Overlay material: same vertex colours, drawn on top of everything. */
+/** Additive glow material: adds light, never darkens; black = invisible. */
+export function glowMaterial(): Material {
+  const m = PROP_MAT.clone()
+  m.mainPass.blendMode = BlendMode.Add
+  m.mainPass.depthWrite = false
+  return m
+}
+
+/** Horizontal disc (XZ plane) fading from `color` at the centre to black at the rim. Both sides. */
+export function addGlowDisc(b: MeshBuilder, c: vec3, r: number, color: vec4, segs = 40): void {
+  const base = b.getVerticesCount()
+  const data: number[] = []
+  const idx: number[] = []
+  const rings = [0, 0.35, 0.7, 1]
+  const fall = [1, 0.6, 0.22, 0]
+  for (let k = 0; k < rings.length; k++) {
+    for (let j = 0; j <= segs; j++) {
+      const ph = (j / segs) * Math.PI * 2
+      const f = fall[k]
+      data.push(c.x + Math.cos(ph) * r * rings[k], c.y, c.z + Math.sin(ph) * r * rings[k], 0, 1, 0,
+        color.x * f, color.y * f, color.z * f, 1)
+    }
+  }
+  for (let k = 0; k < rings.length - 1; k++) {
+    for (let j = 0; j < segs; j++) {
+      const a = base + k * (segs + 1) + j
+      const d = a + segs + 1
+      idx.push(a, d, a + 1, a + 1, d, d + 1)
+      idx.push(a, a + 1, d, a + 1, d + 1, d)
+    }
+  }
+  b.appendVerticesInterleaved(data)
+  b.appendIndices(idx)
+}
+
 export function overlayMaterial(): Material {
   const m = PROP_MAT.clone()
   m.mainPass.depthTest = false
