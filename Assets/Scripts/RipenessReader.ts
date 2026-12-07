@@ -24,6 +24,7 @@ import {InteractionManager} from "InteractionKit.lspkg/Core/InteractionManager/I
 import {InteractorInputType, InteractorTriggerType} from "InteractionKit.lspkg/Core/Interactor/Interactor"
 import {PinchHand} from "./PinchHand"
 import {HoldHand} from "./HoldHand"
+import {VisionMenu, VisionMode} from "./VisionMenu"
 import {addCorners, addFlatRect, addFlatRing, meshObject, overlayMaterial, rgb} from "./MeshKit"
 import {buildFruit, FRUIT_NAME, FRUIT_SHAPE, FruitKind, Ripeness} from "./Fruits"
 import {buildMarket, CRATE_REST_Y, CRATE_X, CRATE_Z, FRUIT_SLOTS_X} from "./Market"
@@ -142,6 +143,9 @@ export class RipenessReader extends BaseScriptComponent {
   private lastPinchAt = -10
   private aimOverride: string | null = null     // test hook: fruit id or "sky"
   private lastHoverId: string | null = null
+  private visionMenu: VisionMenu | null = null
+  private uiPress = false                         // current press began on the menu
+  private uiTouchAt = -10                         // clock time of the last click the menu used
 
   onAwake(): void {
     RipenessReader.instance = this
@@ -153,8 +157,11 @@ export class RipenessReader extends BaseScriptComponent {
     this.rightHand = new PinchHand(this.root)
     this.buildOverlays()
     this.buildLabel()
+    if (this.camera) this.visionMenu = new VisionMenu(this.camera)
     this.log(`ready fruits=${this.fruits.length} camera=${this.camera ? this.camera.name : "none"}`)
 
+    // Mouse clicks / touches: the colour-vision menu gets first look.
+    this.createEvent("TouchStartEvent").bind((e: TouchStartEvent) => this.tapScreen(e.getTouchPosition()))
     this.createEvent("KeyPressEvent").bind((e: KeyPressEvent) => {
       if (e.key === Keys.G) this.pressG()
     })
@@ -178,6 +185,20 @@ export class RipenessReader extends BaseScriptComponent {
   aimAt(target: string | null): void {
     this.aimOverride = target
     this.updateHover()
+  }
+
+  /** A click/touch at a normalised screen point (0..1, y down). Returns true if the menu used it. */
+  tapScreen(p: vec2): boolean {
+    if (this.visionMenu && this.visionMenu.handleTouch(p)) {
+      this.uiTouchAt = this.clock
+      return true
+    }
+    return false
+  }
+
+  /** Screen point of the menu button ("button") or a mode tile, for tests. */
+  menuPoint(id: string): vec2 | null {
+    return this.visionMenu ? this.visionMenu.screenPointOf(id) : null
   }
 
   /** Same as pressing G. */
@@ -224,6 +245,9 @@ export class RipenessReader extends BaseScriptComponent {
       cardVisible: this.card.enabled && this.labelRoot.enabled,
       cardImage: this.cardShown,
       leftPose: this.leftHand.pose(),
+      visionOpen: this.visionMenu ? this.visionMenu.isOpen() : false,
+      visionMode: this.visionMenu ? this.visionMenu.currentMode() : ("normal" as VisionMode),
+      visionFilter: this.visionMenu ? this.visionMenu.filterActive() : false,
       camPos: cam ? this.v(cam.getWorldPosition()) : null,
       camRotInv: cam ? cam.getWorldRotation().invert() : null,
       holdPoint: this.held ? this.v(this.leftHand.holdPoint(FRUIT_SHAPE[this.held.kind].rest)) : null,
@@ -418,6 +442,7 @@ export class RipenessReader extends BaseScriptComponent {
     if (before < 1 && this.clock >= 1 && this.camera) {
       this.log(`camera pos=${this.camera.getTransform().getWorldPosition()}`)
     }
+    if (this.visionMenu) this.visionMenu.layout()
     this.pollInteractors(dt)
     this.rightHand.setActive(this.labelMode === "scanning")
     this.leftHand.update(dt, this.camera)
@@ -463,13 +488,18 @@ export class RipenessReader extends BaseScriptComponent {
       this.pinchOffFor = 0
       if (!this.pinchDown) {
         this.pinchDown = true
-        this.pinch("interactor")
+        // A click that landed on the colour-vision menu is not a scan pinch.
+        if (this.clock - this.uiTouchAt < 0.3) this.uiPress = true
+        else this.pinch("interactor")
       }
     } else if (this.pinchDown) {
       this.pinchOffFor += dt
-      if (this.pinchOffFor >= PINCH_RELEASE_HOLD) this.pinchDown = false
+      if (this.pinchOffFor >= PINCH_RELEASE_HOLD) {
+        this.pinchDown = false
+        this.uiPress = false
+      }
     }
-    this.rightHand.setHeld(this.pinchDown)
+    this.rightHand.setHeld(this.pinchDown && !this.uiPress)
   }
 
   // ─── Builders ──────────────────────────────────────────────────────────────

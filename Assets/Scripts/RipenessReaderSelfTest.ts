@@ -148,6 +148,34 @@ export class RipenessReaderSelfTest extends BaseScriptComponent {
       const s = this.rr().getState()
       this.check("release-hides-label", before === "result" && s.labelMode === "hidden" && s.held === null, `before=${before} after=${s.labelMode}`)
     }})
+    // Colour-vision menu: clicks go through the same screen hit-test as the mouse.
+    S.push({wait: 0.3, run: () => {
+      const s0 = this.rr().getState()
+      this.check("vision-menu-starts-closed", !s0.visionOpen && s0.visionMode === "normal" && !s0.visionFilter, `open=${s0.visionOpen}`)
+      const bp = this.rr().menuPoint("button")
+      const used = bp !== null && this.rr().tapScreen(bp)
+      const s = this.rr().getState()
+      this.check("vision-button-opens-menu", used && s.visionOpen, `used=${used} open=${s.visionOpen}`)
+    }})
+    for (const mode of ["protanopia", "deuteranopia", "tritanopia", "achromatopsia", "normal"]) {
+      S.push({wait: 0.2, run: () => {
+        const tp = this.rr().menuPoint(mode)
+        const used = tp !== null && this.rr().tapScreen(tp)
+        const s = this.rr().getState()
+        this.check(`vision-select-${mode}`, used && s.visionMode === mode && s.visionFilter === (mode !== "normal"),
+          `mode=${s.visionMode} filter=${s.visionFilter}`)
+      }})
+    }
+    S.push({wait: 0.2, run: () => {
+      const bp = this.rr().menuPoint("button")
+      if (bp) this.rr().tapScreen(bp)
+      const s = this.rr().getState()
+      const tp = this.rr().menuPoint("protanopia")
+      this.check("vision-button-closes-menu", !s.visionOpen && tp === null, `open=${s.visionOpen}`)
+      // A click away from the UI is not consumed (it stays a normal pinch).
+      const away = this.rr().tapScreen(new vec2(0.5, 0.6))
+      this.check("vision-click-elsewhere-not-consumed", !away, `used=${away}`)
+    }})
     S.push({wait: 0.5, run: () => {
       this.rr().aimAt(null)
       const fails = this.results.filter((r) => r.endsWith("FAIL")).length
